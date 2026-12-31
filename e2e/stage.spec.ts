@@ -34,7 +34,7 @@ function tone(amplitude: number) {
 async function connect(page: Page) {
   await page.locator('#ai').click()
   await page.locator('#connect').click()
-  await expect(page.locator('#ai')).toHaveText('AI 已连接')
+  await expect(page.locator('#ai')).toHaveText('AI 接收中')
   await page.locator('#connection .close').click()
 }
 

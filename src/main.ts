@@ -67,15 +67,16 @@ window.ondrop = event => {
 }
 button('demo').onclick = () => speak.select().demo().catch(notify)
 button('play').onclick = () => {
-  const { status } = speak.sample()
+  const { status, kind } = speak.sample()
   if (status === 'playing') speak.audio.pause()
-  else if (status === 'idle') void speak.select().demo().catch(notify)
+  else if (status === 'idle' || kind === 'pcm') void speak.select().demo().catch(notify)
   else void speak.audio.resume().catch(notify)
 }
 button('stop').onclick = () => speak.stop()
 input('seek').oninput = () => {
   const seconds = input('seek').valueAsNumber
-  if (speak.sample().status === 'idle') {
+  const { status, kind } = speak.sample()
+  if (status === 'idle' || kind === 'pcm') {
     void speak.select().demo().then(() => speak.audio.seek(seconds)).catch(notify)
   } else speak.audio.seek(seconds)
 }
@@ -88,6 +89,10 @@ window.onkeydown = event => {
 
 function receive(message: DriveCommand | AudioMessage) {
   if ('channel' in message) {
+    if (message.channel === 'pcm') {
+      speak.select(true).pushPcm(message.pcm)
+      return
+    }
     const target = message.channel === 'speak' ? speak : listen
     void target.select(true).play(message.audio).catch(notify)
   } else if (message.stop) {
@@ -111,12 +116,14 @@ document.querySelectorAll<HTMLButtonElement>('.close').forEach(b => {
 })
 el('driveExample').textContent = 'POST ' + location.origin + '/api/drive\n{"listen":0.3,"volume":0.8,"emotion":"happy"}'
 el('speakExample').textContent = 'POST ' + location.origin + '/api/speak\nContent-Type: audio/wav'
-el('inputExample').textContent = 'ws://' + location.host + '/api/input · PCM16LE / 16 kHz / 单声道。开启后，本机程序可通过该地址读取实时输入。'
+const socketUrl = new URL('/api/audio', location.href)
+socketUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+el('inputExample').textContent = socketUrl.href + ' · PCM16LE / 16 kHz / 单声道。本机程序可在这里推送流式语音，勾选后还可读取实时输入。'
 
 function connectionState(state: BridgeState) {
   const connected = state === 'connected'
   button('ai').setAttribute('aria-pressed', String(connected))
-  button('ai').querySelector('span')!.textContent = connected ? 'AI 已连接' : 'AI 接入'
+  button('ai').querySelector('span')!.textContent = connected ? 'AI 接收中' : 'AI 接入'
   button('connect').textContent = connected ? '关闭 AI 接收' : state === 'connecting' ? '连接中…' : '开启 AI 接收'
   button('connect').disabled = state === 'connecting'
   forward.disabled = !connected
@@ -163,6 +170,7 @@ function render(now: number) {
   lastFrame = now
   if (now - lastUi > 40) {
     lastUi = now
+    forward.checked = listen.audio.inputSinkEnabled
     const live = incoming.kind === 'mic' || incoming.kind === 'share'
     const hearing = incoming.status === 'playing' || incoming.direct
     const talking = outgoing.status === 'playing' || outgoing.direct
@@ -173,8 +181,10 @@ function render(now: number) {
     button('inputStop').disabled = !hearing && incoming.status !== 'loading'
     updateMeter('meter', 'decibels', incoming)
     updateMeter('outputMeter', 'outputDb', outgoing)
-    const track = outgoing.direct ? 'AI 音量指令' : outgoing.kind === 'file' ?
-      (outgoing.remote ? 'AI 合成语音' : fileName) : '示例音频'
+    let track = '示例音频'
+    if (outgoing.direct) track = 'AI 音量指令'
+    if (outgoing.kind === 'pcm' && talking) track = 'AI 流式语音'
+    if (outgoing.kind === 'file') track = outgoing.remote ? 'AI 合成语音' : fileName
     if (el('trackName').textContent !== track) el('trackName').textContent = track
     player(outgoing, speak.audio.samplesForWaveform)
   }

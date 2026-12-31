@@ -2,20 +2,22 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import type { Plugin, PreviewServer, ViteDevServer } from 'vite'
 import { WebSocket, WebSocketServer } from 'ws'
-import { audioChannels, parseDriveCommand, pcmFrameLimit } from '../src/bridge.ts'
+import { audioChannels, parseDriveCommand, pcmBacklogLimit, pcmChannel, pcmFrameLimit, validPcmSize } from '../src/bridge.ts'
 
 const audioLimit = 16 * 1024 * 1024
 const commandLimit = 1024
+const pcmPrefix = Buffer.from([pcmChannel])
+type Role = 'receiver' | 'audio'
 
-function isLocal(req: IncomingMessage, role: 'post' | 'receiver' | 'input' = 'post'): boolean {
+function isLocal(req: IncomingMessage, role: 'post' | Role = 'post'): boolean {
   const { host, origin } = req.headers
   if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')) return false
   const secure = 'encrypted' in req.socket && req.socket.encrypted
   const port = req.socket.localPort === (secure ? 443 : 80) ? '' : `:${req.socket.localPort}`
   if (!['localhost', '127.0.0.1', '[::1]'].some(name => host === name + port)) return false
-  // Browser receivers must prove same origin. Only local non-browser clients may read PCM.
+  // Browser receivers must prove same origin. The duplex PCM endpoint is for local programs.
   if (origin === undefined) return role !== 'receiver'
-  return role !== 'input' && origin === `${secure ? 'https' : 'http'}://${host}`
+  return role !== 'audio' && origin === `${secure ? 'https' : 'http'}://${host}`
 }
 
 function reply(res: ServerResponse, status: number, error?: string) {
@@ -56,35 +58,35 @@ function attach(server: ViteDevServer | PreviewServer) {
   const http = server.httpServer
   if (!http) return
   const sockets = new WebSocketServer({ noServer: true, maxPayload: pcmFrameLimit })
-  let receiver: WebSocket | undefined
-  let input: WebSocket | undefined
+  const clients: Partial<Record<Role, WebSocket>> = {}
   http.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    if (req.url !== '/api/receiver' && req.url !== '/api/input') return
-    const isInput = req.url === '/api/input'
-    if (!isLocal(req, isInput ? 'input' : 'receiver')) {
+    if (req.url !== '/api/receiver' && req.url !== '/api/audio') return
+    const role = req.url === '/api/audio' ? 'audio' : 'receiver'
+    if (!isLocal(req, role)) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
     }
     sockets.handleUpgrade(req, socket, head, (client) => {
+      clients[role]?.close(1000)
+      clients[role] = client
       client.on('error', () => client.terminate())
       client.on('close', () => {
-        if (receiver === client) receiver = undefined
-        if (input === client) input = undefined
+        if (clients[role] === client) delete clients[role]
       })
-      if (isInput) {
-        input?.close(1000)
-        input = client
-        client.on('message', () => client.close(1008, 'Read only'))
-        return
-      }
-      // Only the most recently enabled page may play TTS or send input.
-      receiver?.close(1000)
-      receiver = client
-      client.binaryType = 'arraybuffer'
-      client.on('message', (pcm) => {
-        if (receiver !== client || input?.readyState !== WebSocket.OPEN) return
-        if (!(pcm instanceof ArrayBuffer) || !pcm.byteLength) return
-        if (input.bufferedAmount + pcm.byteLength <= pcmFrameLimit) input.send(pcm)
+      client.on('message', (pcm, binary) => {
+        if (clients[role] !== client || client.readyState !== WebSocket.OPEN) return
+        if (!binary || !Buffer.isBuffer(pcm) || !validPcmSize(pcm.length)) {
+          return client.close(1003, '请发送 2 至 16384 字节的 PCM16LE 单声道 16 kHz 二进制帧')
+        }
+        const target = role === 'audio' ? clients.receiver : clients.audio
+        if (target?.readyState !== WebSocket.OPEN) {
+          if (role === 'audio') client.close(1008, '请先在页面开启 AI 接收')
+          return
+        }
+        if (target.bufferedAmount + pcm.length > pcmBacklogLimit) {
+          return clients.audio?.close(1013, '音频积压超过两秒，请按实时速率收发')
+        }
+        target.send(role === 'audio' ? Buffer.concat([pcmPrefix, pcm]) : pcm)
       })
     })
   })
@@ -95,7 +97,7 @@ function attach(server: ViteDevServer | PreviewServer) {
   server.middlewares.use((req, res, next) => {
     const channel = audioChannels.findIndex(name => req.url === `/api/${name}`)
     if (req.url !== '/api/drive' && channel < 0) return next()
-    void deliver(req, res, channel, receiver).catch(() => reply(res, 400, '读取请求失败'))
+    void deliver(req, res, channel, clients.receiver).catch(() => reply(res, 400, '读取请求失败'))
   })
 }
 

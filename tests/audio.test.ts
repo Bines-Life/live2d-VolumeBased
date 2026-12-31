@@ -23,13 +23,26 @@ function setup(mode: 'listen' | 'speak' = 'speak') {
   }
   const gain = { value: 0, setTargetAtTime: vi.fn() }
   const waveform = Float32Array.of(0.25, -0.1)
+  const makePlayer = (context: { currentTime: number }) => ({
+    context, connect: vi.fn(), disconnect: vi.fn(), start: vi.fn(), stop: vi.fn(),
+    onended: null as (() => void) | null,
+  })
+  const players: ReturnType<typeof makePlayer>[] = []
   const context = {
     state: 'running', currentTime: 0, destination: {}, sampleRate: 16000,
     audioWorklet: { addModule: vi.fn().mockResolvedValue(undefined) },
     createAnalyser: () => analyser,
     createMediaStreamSource: () => ({ connect: vi.fn(), disconnect: vi.fn() }),
     createGain: () => ({ context, gain, connect: vi.fn(), disconnect: vi.fn() }),
-    createBufferSource: () => ({ context, connect: vi.fn(), disconnect: vi.fn(), start: vi.fn(), stop: vi.fn() }),
+    createBuffer: vi.fn((_channels: number, length: number, _rate: number) => {
+      const samples = new Float32Array(length)
+      return { getChannelData: () => samples }
+    }),
+    createBufferSource() {
+      const player = makePlayer(context)
+      players.push(player)
+      return player
+    },
     decodeAudioData: vi.fn().mockResolvedValue({ duration: 6, getChannelData: () => waveform }),
   }
   const options = vi.fn()
@@ -39,11 +52,13 @@ function setup(mode: 'listen' | 'speak' = 'speak') {
     onmessage: null as ((event: { data: ArrayBuffer }) => void) | null,
   })
   const ports: ReturnType<typeof makePort>[] = []
+  const worklets: { onprocessorerror?: () => void }[] = []
   vi.stubGlobal('AudioWorkletNode', class {
     port = makePort()
-    constructor() { ports.push(this.port) }
+    onprocessorerror?: () => void
+    constructor() { ports.push(this.port); worklets.push(this) }
   })
-  return { engine: new AudioEngine(mode), devices, context, analyser, gain, waveform, options, ports }
+  return { engine: new AudioEngine(mode), devices, context, analyser, gain, waveform, options, ports, worklets, players }
 }
 
 describe('AudioEngine', () => {
@@ -179,12 +194,104 @@ describe('AudioEngine', () => {
     expect(ports).toHaveLength(1)
   })
 
+  it('revokes pre-authorized forwarding on module or processor errors and keeps listening locally', async () => {
+    const { engine, devices, context, ports, worklets } = setup('listen')
+    const sink = vi.fn()
+    engine.onError = vi.fn()
+    devices.getUserMedia.mockResolvedValue(captureStream(true).stream)
+    await engine.setInputSink(sink)
+    expect(engine.inputSinkEnabled).toBe(true)
+    context.audioWorklet.addModule.mockRejectedValueOnce(new Error())
+    await engine.microphone()
+    expect(engine.inputSinkEnabled).toBe(false)
+    expect(engine.sample().status).toBe('playing')
+    await engine.setInputSink(sink)
+    const stale = ports[0].onmessage!
+    worklets[0].onprocessorerror?.()
+    stale({ data: new ArrayBuffer(1024) })
+    expect(engine.inputSinkEnabled).toBe(false)
+    expect(engine.sample().status).toBe('playing')
+    expect(engine.onError).toHaveBeenCalledTimes(2)
+    expect(sink).not.toHaveBeenCalled()
+    expect(ports[0].close).toHaveBeenCalled()
+  })
+
   it('never enables live forwarding on a playback engine', async () => {
     const { engine, devices, ports } = setup()
     devices.getUserMedia.mockResolvedValue(captureStream(true).stream)
     await engine.setInputSink(vi.fn())
     await engine.microphone()
     expect(ports).toHaveLength(0)
+  })
+
+  it('decodes little-endian speech and schedules contiguous chunks through one meter and gain stage', async () => {
+    const { engine, context, players, analyser, gain } = setup()
+    await engine.unlock()
+    context.currentTime = 2
+    engine.pushPcm(new ArrayBuffer(1024))
+    context.currentTime = 2.03
+    engine.pushPcm(Uint8Array.of(0, 128, 0, 192, 0, 64, 255, 127).buffer)
+    expect(context.createBuffer).toHaveBeenLastCalledWith(1, 4, 16000)
+    expect([...context.createBuffer.mock.results[1].value.getChannelData(0)]).toEqual([-1, -0.5, 0.5, 32767 / 32768])
+    expect(players[0].start).toHaveBeenCalledWith(2.06)
+    expect(players[1].start).toHaveBeenCalledWith(2.092)
+    expect(analyser.connect).toHaveBeenCalledTimes(1)
+    engine.volume = 0
+    expect(gain.setTargetAtTime).toHaveBeenCalledWith(0, 2.03, 0.01)
+    players[0].onended?.()
+    expect(players[0].disconnect).toHaveBeenCalled()
+    expect(engine.sample()).toMatchObject({ kind: 'pcm', status: 'playing', position: 0, duration: 0 })
+    players[1].onended?.()
+    expect(engine.sample().status).toBe('ended')
+    context.currentTime = 3
+    engine.pushPcm(new ArrayBuffer(1024))
+    expect(players[2].start).toHaveBeenCalledWith(3.06)
+    expect(engine.sample().status).toBe('playing')
+  })
+
+  it('limits queued speech, accepts frames as space opens, and cancels all remaining sources on a switch', async () => {
+    const { engine, context, players } = setup()
+    engine.onError = vi.fn()
+    await engine.unlock()
+    const frame = new ArrayBuffer(16384) // 512 ms
+    for (let i = 0; i < 7; i++) engine.pushPcm(frame)
+    expect(players).toHaveLength(5)
+    expect(engine.onError).toHaveBeenCalledTimes(1)
+    context.currentTime = 0.6
+    players[0].onended?.()
+    engine.pushPcm(frame)
+    expect(players).toHaveLength(6)
+    const stale = players[5].onended!
+    await engine.play(new Blob())
+    stale()
+    expect(engine.sample()).toMatchObject({ kind: 'file', status: 'playing' })
+    for (const player of players.slice(1, 6)) {
+      expect(player.stop).toHaveBeenCalled()
+      expect(player.disconnect).toHaveBeenCalled()
+      expect(player.onended).toBeNull()
+    }
+    engine.pushPcm(frame)
+    expect(players[6].stop).toHaveBeenCalled()
+    expect(players[7].start).toHaveBeenCalledWith(expect.closeTo(0.66))
+    engine.stop()
+    expect(players[7].stop).toHaveBeenCalled()
+    expect(engine.sample().status).toBe('idle')
+  })
+
+  it('rejects locked, empty, odd and oversized PCM without interrupting a clip or playing on listen', async () => {
+    const { engine, players } = setup()
+    engine.onError = vi.fn()
+    engine.pushPcm(new ArrayBuffer(1024))
+    await engine.play(new Blob())
+    for (const bytes of [0, 3, 16386]) engine.pushPcm(new ArrayBuffer(bytes))
+    expect(players).toHaveLength(1)
+    expect(engine.onError).toHaveBeenCalledTimes(4)
+    expect(engine.sample().kind).toBe('file')
+    const listen = new AudioEngine('listen')
+    await listen.unlock()
+    listen.pushPcm(new ArrayBuffer(1024))
+    expect(listen.sample().kind).toBe('none')
+    expect(players).toHaveLength(1)
   })
 })
 

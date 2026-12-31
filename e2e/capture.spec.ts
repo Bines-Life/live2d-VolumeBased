@@ -22,7 +22,11 @@ test.beforeEach(async ({ page }) => {
       apply(connect, node, args) {
         if (args[0] instanceof AudioDestinationNode) {
           probe.speakerConnections++
-          return args[0]
+          // Keep the rendering graph live so the analyser still sees actual playback.
+          const silence = (args[0] as AudioDestinationNode).context.createGain()
+          silence.gain.value = 0
+          Reflect.apply(connect, silence, [args[0]])
+          return Reflect.apply(connect, node, [silence])
         }
         return Reflect.apply(connect, node, args)
       },
@@ -92,12 +96,13 @@ for (const source of ['mic', 'share'] as const) {
   })
 }
 
-test('only opted-in live input reaches the local PCM consumer', async ({ page, baseURL }) => {
-  const client = new WebSocket(baseURL!.replace('http:', 'ws:') + '/api/input')
+test('duplex PCM sends only authorized live input and plays streamed replies', async ({ page, baseURL }) => {
+  const client = new WebSocket(baseURL!.replace('http:', 'ws:') + '/api/audio')
   try {
     const frames: Buffer[] = []
     client.on('message', data => frames.push(data as Buffer))
     await once(client, 'open')
+    await expect(page.locator('#loading')).toBeHidden({ timeout: 15000 })
     await page.locator('#mic').click()
     await expect(page.locator('#status')).toHaveText('倾听中')
     await page.locator('#ai').click()
@@ -114,6 +119,18 @@ test('only opted-in live input reaches the local PCM consumer', async ({ page, b
     }
     expect(peak).toBeGreaterThan(4200)
     expect(peak).toBeLessThan(4900)
+
+    // Feed a louder response back down the same socket. Both sides are live.
+    const speech = Buffer.alloc(8000)
+    for (let i = 0; i < speech.length; i += 2) speech.writeInt16LE(20000 * Math.sin(i * 0.036), i)
+    for (let i = 0; i < 6; i++) client.send(speech)
+    await page.waitForFunction(() => window.yumi.state().mouth > 0.9, null, { timeout: 5000 })
+    const frame = await page.evaluate(() => window.yumi.state())
+    expect(frame.listen).toBeGreaterThan(0.65)
+    expect(frame.listen).toBeLessThan(0.85)
+    await expect(page.locator('#trackName')).toHaveText('AI 流式语音')
+    await expect.poll(() => page.evaluate(() => window.yumi.state().mouth)).toBe(0)
+    expect((await page.evaluate(() => window.yumi.state())).listen).toBeGreaterThan(0.6)
     await page.locator('#forward').uncheck()
     await expect(page.locator('#status')).toHaveText('倾听中')
     const count = frames.length

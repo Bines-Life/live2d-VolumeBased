@@ -1,8 +1,10 @@
+import { validPcmSize } from './bridge'
 import { rmsDb, smoothLevel } from './envelope'
 
-export type AudioKind = 'none' | 'mic' | 'share' | 'file' | 'demo'
+export type AudioKind = 'none' | 'mic' | 'share' | 'file' | 'demo' | 'pcm'
 export type AudioStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'ended'
 type InputSink = (pcm: ArrayBuffer) => void
+const pcmRate = 16000
 
 // Speech-like bursts with varying loudness and clear pauses, generated entirely offline.
 export function demoSamples(rate: number): Float32Array {
@@ -71,6 +73,9 @@ export class AudioEngine {
   private output: GainNode | null = null
   private clip: AudioBuffer | null = null
   private player: AudioBufferSourceNode | null = null
+  private queue = new Set<AudioBufferSourceNode>()
+  private queuedUntil = 0
+  private lastOverflow = -Infinity
   private offset = 0
   private startedAt = 0
   private outputVolume = 0.75
@@ -79,6 +84,7 @@ export class AudioEngine {
   private level = 0
 
   get samplesForWaveform(): Float32Array | undefined { return this.clip?.getChannelData(0) }
+  get inputSinkEnabled() { return this.sink !== null }
 
   get volume() { return this.outputVolume }
   set volume(value: number) {
@@ -89,20 +95,14 @@ export class AudioEngine {
 
   private ensureContext() {
     if (typeof AudioContext === 'undefined') throw new Error('当前浏览器不支持 Web Audio。')
-    const options = this.mode === 'listen' ? { sampleRate: 16000 } : undefined
+    const options = this.mode === 'listen' ? { sampleRate: pcmRate } : undefined
     return this.context ??= new AudioContext(options)
   }
 
   /** Forward only explicitly enabled live input, never files or generated audio. */
-  async setInputSink(sink: InputSink | null): Promise<void> {
+  setInputSink(sink: InputSink | null): Promise<void> {
     this.sink = this.mode === 'listen' ? sink : null
-    try {
-      await this.updateInputSink()
-    } catch (error) {
-      // A failed opt-in must not silently enable forwarding on the next capture.
-      if (this.sink === sink) this.sink = null
-      throw error
-    }
+    return this.updateInputSink()
   }
 
   private detachInputSink() {
@@ -122,7 +122,7 @@ export class AudioEngine {
     if (!context || !input || !sink) return
 
     try {
-      if (!context.audioWorklet || context.sampleRate !== 16000) throw new Error()
+      if (!context.audioWorklet || context.sampleRate !== pcmRate) throw new Error()
       this.pcmModule ??= context.audioWorklet.addModule('/pcm-processor.js').catch(error => {
         if (this.context === context) this.pcmModule = null
         throw error
@@ -137,6 +137,7 @@ export class AudioEngine {
       }
       node.onprocessorerror = () => {
         if (this.pcmNode !== node) return
+        this.sink = null
         this.detachInputSink()
         this.onError?.(new Error('实时音频转发已中断，请重新启用。'))
       }
@@ -144,6 +145,8 @@ export class AudioEngine {
       this.pcmNode = node
     } catch {
       if (this.sinkVersion !== sinkVersion) return
+      // A failed opt-in must not silently enable forwarding on the next capture.
+      this.sink = null
       throw new Error('无法启用 16 kHz 实时音频转发，请在 localhost 或 HTTPS 使用支持 AudioWorklet 的浏览器。')
     }
   }
@@ -198,6 +201,66 @@ export class AudioEngine {
     })
   }
 
+  /** Schedule mono PCM16LE chunks on the audio clock, independently of rendering. */
+  pushPcm(pcm: ArrayBuffer): void {
+    if (this.mode !== 'speak') return
+    if (!validPcmSize(pcm.byteLength)) {
+      this.onError?.(new Error('无效的 PCM 音频帧，请发送不超过 16 KiB 的 PCM16LE 单声道数据。'))
+      return
+    }
+    const context = this.context
+    if (!context || context.state !== 'running') {
+      this.onError?.(new Error('尚未启用音频，请重新开启 AI 接收。'))
+      return
+    }
+    if (this.kind !== 'pcm') {
+      this.stop()
+      this.kind = 'pcm'
+    }
+    const now = context.currentTime
+    const start = this.queue.size && this.queuedUntil >= now ? this.queuedUntil : now + 0.06
+    const length = pcm.byteLength / 2
+    const end = start + length / pcmRate
+    // Bound the number of nodes too, in case a sender produces very short chunks.
+    if (end > now + 3 || this.queue.size >= 512) {
+      if (now - this.lastOverflow >= 1) {
+        this.lastOverflow = now
+        this.onError?.(new Error('语音队列已满，已丢弃超出的音频帧。请按播放速度发送。'))
+      }
+      return
+    }
+
+    const buffer = context.createBuffer(1, length, pcmRate)
+    const samples = buffer.getChannelData(0)
+    const data = new DataView(pcm)
+    for (let i = 0; i < length; i++) samples[i] = data.getInt16(i * 2, true) / 32768
+    const player = context.createBufferSource()
+    player.buffer = buffer
+    player.connect(this.analyser ?? this.createAnalyser(context, true))
+    player.onended = () => {
+      if (!this.queue.delete(player)) return
+      player.onended = null
+      player.disconnect()
+      if (!this.queue.size) this.status = 'ended'
+    }
+    player.start(start)
+    this.queue.add(player)
+    this.queuedUntil = end
+    this.status = 'playing'
+  }
+
+  private createAnalyser(context: AudioContext, playback: boolean) {
+    const analyser = this.analyser = context.createAnalyser()
+    analyser.fftSize = this.samples.length
+    this.lastSample = performance.now()
+    if (playback && this.mode === 'speak') {
+      this.output = context.createGain()
+      this.output.gain.value = this.volume
+      analyser.connect(this.output).connect(context.destination)
+    }
+    return analyser
+  }
+
   private async start(kind: AudioKind, acquire: (ctx: AudioContext, signal: AbortSignal) => Promise<AudioBuffer | MediaStream>) {
     this.stop()
     const { signal } = this.request = new AbortController()
@@ -208,9 +271,6 @@ export class AudioEngine {
       // Both resume and screen capture need the original click's user activation.
       const [, source] = await Promise.all([this.unlock(), acquire(context, signal)])
       if (signal.aborted) return
-      this.analyser = context.createAnalyser()
-      this.analyser.fftSize = this.samples.length
-      this.lastSample = performance.now()
       if ('getAudioTracks' in source) {
         const track = source.getAudioTracks().find(t => t.readyState === 'live')
         if (!track) throw new Error('没有收到音轨，请选择有声音的标签页或屏幕，并勾选共享音频。')
@@ -220,16 +280,15 @@ export class AudioEngine {
           if (kind === 'mic') this.onError?.(new Error('麦克风已断开。'))
         }
         this.input = context.createMediaStreamSource(source)
-        this.input.connect(this.analyser) // Never monitor live inputs through the speakers.
+        this.input.connect(this.createAnalyser(context, false))
         this.status = 'playing'
-        if (this.sink) await this.updateInputSink()
+        if (this.sink) await this.updateInputSink().catch(error => {
+          // Forwarding failure should leave local listening available.
+          if (!signal.aborted) this.onError?.(error)
+        })
       } else {
         this.clip = source
-        if (this.mode === 'speak') {
-          this.output = context.createGain()
-          this.output.gain.value = this.volume
-          this.analyser.connect(this.output).connect(context.destination)
-        }
+        this.createAnalyser(context, true)
         this.startPlayer(0)
       }
     } catch (error) {
@@ -315,6 +374,14 @@ export class AudioEngine {
     this.request?.abort()
     this.request = null
     this.stopPlayer()
+    for (const player of this.queue) {
+      player.onended = null
+      player.stop()
+      player.disconnect()
+    }
+    this.queue.clear()
+    this.queuedUntil = 0
+    this.lastOverflow = -Infinity
     this.detachInputSink()
     this.input?.disconnect()
     this.analyser?.disconnect()

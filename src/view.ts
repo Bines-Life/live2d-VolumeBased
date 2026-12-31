@@ -101,7 +101,9 @@ export function updateMeter(meter: string, label: string, frame: ChannelFrame) {
   if (el(label).textContent === text) return
   el(label).textContent = text
   el(meter).style.setProperty('--empty', 100 - fill * 100 + '%')
-  el(meter).setAttribute('aria-valuenow', String(db))
+  el(meter).setAttribute('aria-valuemin', frame.direct ? '0' : '-100')
+  el(meter).setAttribute('aria-valuemax', frame.direct ? '100' : '0')
+  el(meter).setAttribute('aria-valuenow', String(frame.direct ? Math.round(fill * 100) : db))
   el(meter).setAttribute('aria-valuetext', text)
 }
 
@@ -115,16 +117,18 @@ export function playerView(demo: Float32Array) {
   let lastSamples: Float32Array | undefined
   let peaks: number[] = []
   let cursor = -1
+  let wasLive = false
   return (frame: ChannelFrame, samples: Float32Array | undefined) => {
-    const playing = frame.status === 'playing'
+    const live = frame.direct || (frame.kind === 'pcm' && frame.status === 'playing')
+    const playing = frame.status === 'playing' && !live
     iconButton('play', playing ? '暂停' : '播放', playing ? Pause : Play)
-    button('play').disabled = frame.status === 'loading'
-    button('stop').disabled = frame.status === 'idle' && !frame.direct
+    button('play').disabled = live || frame.status === 'loading'
+    button('stop').disabled = !live && (frame.status === 'idle' || frame.kind === 'pcm')
     const duration = frame.duration || 6
     seek.max = String(duration)
     seek.value = String(frame.position)
-    seek.disabled = frame.direct || frame.status === 'loading'
-    const time = frame.direct ? '实时' : clock(frame.position) + ' / ' + clock(duration)
+    seek.disabled = live || frame.status === 'loading'
+    const time = live ? '实时' : clock(frame.position) + ' / ' + clock(duration)
     if (time !== el('time').textContent) el('time').textContent = time
 
     const data = samples ?? demo
@@ -147,14 +151,15 @@ export function playerView(demo: Float32Array) {
       lastSamples = data
       cursor = -1
     }
-    const progress = frame.direct ? Math.round(frame.level * peaks.length) : Math.round(frame.position / duration * peaks.length)
-    if (cursor === progress) return
+    const progress = live ? Math.round(frame.level * peaks.length) : Math.round(frame.position / duration * peaks.length)
+    if (cursor === progress && live === wasLive) return
+    wasLive = live
     cursor = progress
     context.clearRect(0, 0, width, height)
     peaks.forEach((value, i) => {
       context.fillStyle = i < progress ? '#7459ee' : '#c9c6ea'
       context.beginPath()
-      const h = frame.direct ? height * 0.5 : value
+      const h = live ? height * 0.5 : value
       context.roundRect(i * width / peaks.length, (height - h) / 2, 3, h, 1.5)
       context.fill()
     })

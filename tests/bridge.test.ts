@@ -20,7 +20,7 @@ describe.each(['dev', 'preview'])('%s local bridge', (mode) => {
   let server: ViteDevServer | PreviewServer
   let origin: string
   let endpoint: string
-  let inputUrl: string
+  let audioUrl: string
   const post = (body: string, headers = {}) => fetch(`${origin}/api/drive`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body,
   })
@@ -36,7 +36,7 @@ describe.each(['dev', 'preview'])('%s local bridge', (mode) => {
     if (!address || typeof address === 'string') throw new Error('Vite listener missing')
     origin = `http://127.0.0.1:${address.port}`
     endpoint = origin.replace('http:', 'ws:') + '/api/receiver'
-    inputUrl = origin.replace('http:', 'ws:') + '/api/input'
+    audioUrl = origin.replace('http:', 'ws:') + '/api/audio'
   })
   afterAll(async () => { await server?.close() })
 
@@ -53,10 +53,17 @@ describe.each(['dev', 'preview'])('%s local bridge', (mode) => {
       expect(error.message).toContain('403')
     }
     for (const options of [{ origin }, { origin: 'null' }, { headers: { host: 'example.org' } }]) {
-      const client = new WebSocket(inputUrl, options)
+      const client = new WebSocket(audioUrl, options)
       const [error] = await once(client, 'error')
       expect(error.message).toContain('403')
     }
+    const peer = new WebSocket(audioUrl)
+    await once(peer, 'open')
+    const closed = once(peer, 'close')
+    peer.send(Buffer.alloc(2))
+    const [code, reason] = await closed
+    expect(code).toBe(1008)
+    expect(reason.toString()).toContain('开启 AI 接收')
   })
 
   it('sends commands and channel-prefixed audio only to the newest receiver', async () => {
@@ -90,20 +97,20 @@ describe.each(['dev', 'preview'])('%s local bridge', (mode) => {
     }
   })
 
-  it('decodes both audio channels and forwards raw PCM to one read-only client', async () => {
+  it('decodes both file channels and streams duplex PCM with the newest local client', async () => {
     vi.stubGlobal('window', { location: { href: origin } })
     vi.stubGlobal('WebSocket', class extends WebSocket {
       constructor(url: URL) { super(url, { origin }) }
     })
     const events = new EventEmitter()
     const connection = connectBridge(message => events.emit('data', message), state => events.emit(state))
-    const first = new WebSocket(inputUrl)
-    let input: WebSocket | undefined
+    const first = new WebSocket(audioUrl)
+    let peer: WebSocket | undefined
     try {
       await Promise.all([once(events, 'connected'), once(first, 'open')])
       const replaced = once(first, 'close')
-      input = new WebSocket(inputUrl)
-      await Promise.all([replaced, once(input, 'open')])
+      peer = new WebSocket(audioUrl)
+      await Promise.all([replaced, once(peer, 'open')])
       const sample = Uint8Array.of(0, 128, 255, 127)
       for (const channel of ['speak', 'listen']) {
         const received = once(events, 'data')
@@ -114,30 +121,54 @@ describe.each(['dev', 'preview'])('%s local bridge', (mode) => {
         expect(message.channel).toBe(channel)
         expect(new Uint8Array(await message.audio.arrayBuffer())).toEqual(sample)
       }
-      const frame = once(input, 'message')
-      connection.sendInput(new ArrayBuffer(16 * 1024 + 1))
+      const frame = once(peer, 'message')
+      const output = once(events, 'data')
+      connection.sendInput(new ArrayBuffer(16 * 1024 + 2))
+      connection.sendInput(new ArrayBuffer(3))
       connection.sendInput(sample.buffer)
+      peer.send(sample)
       expect(await frame).toEqual([Buffer.from(sample), true])
-      const closed = once(input, 'close')
-      input.send('unexpected')
-      expect((await closed)[0]).toBe(1008)
+      const [message] = await output
+      expect(message.channel).toBe('pcm')
+      expect(new Uint8Array(message.pcm)).toEqual(sample)
     } finally {
       connection.close()
       first.terminate()
-      input?.terminate()
+      peer?.terminate()
       vi.unstubAllGlobals()
     }
   })
 
-  it('limits incoming PCM to 16 KiB per WebSocket message', async () => {
+  it('adds prefix 2 to PCM playback and tolerates short bursts but bounds backpressure', async () => {
     const client = new WebSocket(endpoint, { origin })
+    const peer = new WebSocket(audioUrl)
+    const backlog = vi.spyOn(WebSocket.prototype, 'bufferedAmount', 'get')
     try {
-      await once(client, 'open')
-      const closed = once(client, 'close')
-      client.send(Buffer.alloc(16 * 1024 + 1))
-      expect((await closed)[0]).toBe(1009)
+      await Promise.all([once(client, 'open'), once(peer, 'open')])
+      backlog.mockReturnValue(20_000)
+      const packet = once(client, 'message')
+      peer.send(Buffer.alloc(16 * 1024))
+      expect(await packet).toEqual([Buffer.concat([Buffer.from([2]), Buffer.alloc(16 * 1024)]), true])
+      backlog.mockReturnValue(64_000)
+      const closed = once(peer, 'close')
+      peer.send(Buffer.alloc(2))
+      expect((await closed)[0]).toBe(1013)
     } finally {
+      backlog.mockRestore()
       client.terminate()
+      peer.terminate()
+    }
+  })
+
+  it('rejects text, empty, odd and oversized PCM frames on both endpoints', async () => {
+    for (const url of [audioUrl, endpoint]) {
+      for (const frame of ['text', Buffer.alloc(0), Buffer.alloc(3), Buffer.alloc(16 * 1024 + 2)]) {
+        const client = new WebSocket(url, url === endpoint ? { origin } : {})
+        await once(client, 'open')
+        const closed = once(client, 'close')
+        client.send(frame)
+        expect((await closed)[0]).toBe(frame.length > 16 * 1024 ? 1009 : 1003)
+      }
     }
   })
 })
