@@ -2,6 +2,38 @@ import { describe, expect, it } from 'vitest'
 import { MotionDriver } from '../src/motion'
 
 describe('MotionDriver', () => {
+  it('looks up, nods and leans in to listen while keeping the mouth at rest', () => {
+    const actor = new MotionDriver()
+    const idle = new MotionDriver()
+    const start = actor.update(0.12, 0, 'neutral', 1, 1)
+    const rest = idle.update(0.12, 0)
+    expect(start.ParamEyeBallY).toBeGreaterThan(rest.ParamEyeBallY)
+    expect(start.ParamAngleY).toBeLessThan(rest.ParamAngleY)
+    expect(start.ParamMouthOpenY).toBe(0)
+    expect(start.ParamJawOpen).toBe(0)
+    expect(start.ParamMouthForm).toBe(rest.ParamMouthForm)
+
+    const listening = actor.update(0.25, 0, 'neutral', 1, 1)
+    expect(listening.ParamAngleZ).toBeGreaterThan(idle.update(0.25, 0).ParamAngleZ + 2)
+    expect(listening.Paramdown1).toBeGreaterThan(start.Paramdown1)
+    for (let i = 0; i < 30; i++) actor.update(0.1, 0)
+    expect(actor.update(0, 0).Paramdown1).toBeCloseTo(0, 3)
+  })
+
+  it('prioritizes speech during overlap and always uses only speech for mouth movement', () => {
+    const actor = new MotionDriver()
+    const speaker = new MotionDriver()
+    const frame = actor.update(0.2, 0.6, 'happy', 1, 1)
+    expect(frame).toEqual(speaker.update(0.2, 0.6, 'happy'))
+    for (const volume of [0.25, 0, 0.1, 0.9]) {
+      const overlap = actor.update(0.1, volume, 'happy', 1, 1)
+      const speech = speaker.update(0.1, volume, 'happy')
+      expect(overlap.ParamMouthOpenY).toBe(speech.ParamMouthOpenY)
+      expect(overlap.ParamJawOpen).toBe(speech.ParamJawOpen)
+      expect(overlap.ParamMouthForm).toBe(speech.ParamMouthForm)
+    }
+  })
+
   it('tracks volume immediately, while speech gestures settle gradually back to idle', () => {
     const actor = new MotionDriver()
     const idle = new MotionDriver()
@@ -50,8 +82,8 @@ describe('MotionDriver', () => {
   it('advances by elapsed seconds independently of frame rate', () => {
     function simulate(fps: number) {
       const actor = new MotionDriver()
-      for (let i = 0; i < fps; i++) actor.update(1 / fps, 0.7, 'happy')
-      return actor.update(0, 0.7, 'happy')
+      for (let i = 0; i < fps; i++) actor.update(1 / fps, 0.2, 'happy', 1, 0.8)
+      return actor.update(0, 0.2, 'happy', 1, 0.8)
     }
     const slow = simulate(30)
     const fast = simulate(120)
@@ -62,7 +94,7 @@ describe('MotionDriver', () => {
 
   it('limits external input and recovers after malformed frames', () => {
     const actor = new MotionDriver()
-    const frame = actor.update(NaN, Infinity, 'neutral', NaN)
+    const frame = actor.update(NaN, Infinity, 'neutral', NaN, NaN)
     expect(Object.values(frame).every(Number.isFinite)).toBe(true)
     expect(actor.update(-1, -4).ParamMouthOpenY).toBe(0)
     expect(actor.update(0.1, 25, 'happy', 40)).toEqual(new MotionDriver().update(0.1, 1, 'happy', 2))

@@ -2,12 +2,11 @@ import { rmsDb, smoothLevel } from './envelope'
 
 export type AudioKind = 'none' | 'mic' | 'share' | 'file' | 'demo'
 export type AudioStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'ended'
+type InputSink = (pcm: ArrayBuffer) => void
 
 // Speech-like bursts with varying loudness and clear pauses, generated entirely offline.
-function testAudio(context: AudioContext) {
-  const rate = context.sampleRate
-  const buffer = context.createBuffer(1, rate * 6, rate)
-  const samples = buffer.getChannelData(0)
+export function demoSamples(rate: number): Float32Array {
+  const samples = new Float32Array(rate * 6)
   for (const [start, duration, strength] of [
     [0.1, 0.28, 0.14], [0.42, 0.39, 0.38], [0.88, 0.21, 0.19], [1.12, 0.45, 0.48],
     [2.1, 0.55, 0.09], [2.7, 0.32, 0.17], [3.08, 0.55, 0.31],
@@ -21,7 +20,7 @@ function testAudio(context: AudioContext) {
         (Math.sin(phase) + 0.35 * Math.sin(3 * phase) + 0.14 * Math.sin(7 * phase))
     }
   }
-  return buffer
+  return samples
 }
 
 async function capture(kind: 'mic' | 'share', signal: AbortSignal) {
@@ -52,6 +51,8 @@ async function capture(kind: 'mic' | 'share', signal: AbortSignal) {
 }
 
 export class AudioEngine {
+  constructor(private readonly mode: 'speak' | 'listen' = 'speak') {}
+
   gain = 0
   threshold = -50
   smoothing = 120
@@ -63,6 +64,10 @@ export class AudioEngine {
   private context: AudioContext | null = null
   private analyser: AnalyserNode | null = null
   private input: MediaStreamAudioSourceNode | null = null
+  private sink: InputSink | null = null
+  private pcmModule: Promise<void> | null = null
+  private pcmNode: AudioWorkletNode | null = null
+  private sinkVersion = 0
   private output: GainNode | null = null
   private clip: AudioBuffer | null = null
   private player: AudioBufferSourceNode | null = null
@@ -73,6 +78,8 @@ export class AudioEngine {
   private lastSample = 0
   private level = 0
 
+  get samplesForWaveform(): Float32Array | undefined { return this.clip?.getChannelData(0) }
+
   get volume() { return this.outputVolume }
   set volume(value: number) {
     if (!Number.isFinite(value)) return
@@ -82,7 +89,63 @@ export class AudioEngine {
 
   private ensureContext() {
     if (typeof AudioContext === 'undefined') throw new Error('当前浏览器不支持 Web Audio。')
-    return this.context ??= new AudioContext()
+    const options = this.mode === 'listen' ? { sampleRate: 16000 } : undefined
+    return this.context ??= new AudioContext(options)
+  }
+
+  /** Forward only explicitly enabled live input, never files or generated audio. */
+  async setInputSink(sink: InputSink | null): Promise<void> {
+    this.sink = this.mode === 'listen' ? sink : null
+    try {
+      await this.updateInputSink()
+    } catch (error) {
+      // A failed opt-in must not silently enable forwarding on the next capture.
+      if (this.sink === sink) this.sink = null
+      throw error
+    }
+  }
+
+  private detachInputSink() {
+    this.sinkVersion++
+    const node = this.pcmNode
+    if (!node) return
+    this.pcmNode = null
+    node.port.onmessage = null
+    this.input?.disconnect(node)
+    node.port.postMessage('stop')
+    node.port.close()
+  }
+
+  private async updateInputSink() {
+    this.detachInputSink()
+    const { context, input, sink, sinkVersion } = this
+    if (!context || !input || !sink) return
+
+    try {
+      if (!context.audioWorklet || context.sampleRate !== 16000) throw new Error()
+      this.pcmModule ??= context.audioWorklet.addModule('/pcm-processor.js').catch(error => {
+        if (this.context === context) this.pcmModule = null
+        throw error
+      })
+      await this.pcmModule
+      if (this.sinkVersion !== sinkVersion) return
+      const node = new AudioWorkletNode(context, 'pcm-16k', {
+        numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit',
+      })
+      node.port.onmessage = event => {
+        if (this.pcmNode === node) sink(event.data)
+      }
+      node.onprocessorerror = () => {
+        if (this.pcmNode !== node) return
+        this.detachInputSink()
+        this.onError?.(new Error('实时音频转发已中断，请重新启用。'))
+      }
+      input.connect(node)
+      this.pcmNode = node
+    } catch {
+      if (this.sinkVersion !== sinkVersion) return
+      throw new Error('无法启用 16 kHz 实时音频转发，请在 localhost 或 HTTPS 使用支持 AudioWorklet 的浏览器。')
+    }
   }
 
   /** Call from the user's click before accepting asynchronous speech clips. */
@@ -105,7 +168,14 @@ export class AudioEngine {
 
   microphone() { return this.start('mic', (_, signal) => capture('mic', signal)) }
   share() { return this.start('share', (_, signal) => capture('share', signal)) }
-  demo() { return this.start('demo', async context => testAudio(context)) }
+  demo() {
+    return this.start('demo', async context => {
+      const samples = demoSamples(context.sampleRate)
+      const buffer = context.createBuffer(1, samples.length, context.sampleRate)
+      buffer.getChannelData(0).set(samples)
+      return buffer
+    })
+  }
 
   play(source: Blob | string) {
     return this.start('file', async (context, signal) => {
@@ -152,11 +222,14 @@ export class AudioEngine {
         this.input = context.createMediaStreamSource(source)
         this.input.connect(this.analyser) // Never monitor live inputs through the speakers.
         this.status = 'playing'
+        if (this.sink) await this.updateInputSink()
       } else {
         this.clip = source
-        this.output = context.createGain()
-        this.output.gain.value = this.volume
-        this.analyser.connect(this.output).connect(context.destination)
+        if (this.mode === 'speak') {
+          this.output = context.createGain()
+          this.output.gain.value = this.volume
+          this.analyser.connect(this.output).connect(context.destination)
+        }
         this.startPlayer(0)
       }
     } catch (error) {
@@ -242,6 +315,7 @@ export class AudioEngine {
     this.request?.abort()
     this.request = null
     this.stopPlayer()
+    this.detachInputSink()
     this.input?.disconnect()
     this.analyser?.disconnect()
     this.output?.disconnect()
@@ -253,6 +327,8 @@ export class AudioEngine {
 
   async dispose() {
     this.stop()
+    this.sink = null
+    this.pcmModule = null
     const context = this.context
     this.context = null
     await context?.close()
