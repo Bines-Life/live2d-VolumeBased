@@ -13,3 +13,14 @@ playwright-report/
 /yumi/
 /public/models/
 /public/live2dcubismcore.min.js
+
+# Python
+.venv/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+/build/
+/python-dist/
+/src/yumi_voice_stage/web/

@@ -12,6 +12,7 @@
     "dev": "vite",
     "prebuild": "npm run prepare:assets",
     "build": "tsc --noEmit && vite build",
+    "build:python": "tsc --noEmit && node scripts/build-python.mjs",
     "preview": "vite preview",
     "test": "vitest run tests",
     "test:e2e": "playwright test"

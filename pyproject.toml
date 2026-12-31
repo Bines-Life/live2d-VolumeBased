@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yumi-voice-stage"
+dynamic = ["version"]
+description = "Drive Live2D from listening and speaking levels, audio files, or duplex PCM."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "aiohttp>=3.12,<4",
+  "websockets>=15,<17",
+]
+
+[project.optional-dependencies]
+dev = ["mypy>=1.10,<2", "pytest>=8,<10", "ruff>=0.8,<1"]
+
+[project.scripts]
+yumi = "yumi_voice_stage.cli:main"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.dynamic]
+version = {attr = "yumi_voice_stage.__version__"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["yumi_voice_stage"]
+namespaces = false
+
+[tool.setuptools.package-data]
+yumi_voice_stage = [
+  "py.typed", "web/index.html", "web/yumi.svg", "web/faces.svg", "web/pcm-processor.js",
+  "web/assets/*.css", "web/assets/*.js", "web/assets/*.woff2", "web/*.txt",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100

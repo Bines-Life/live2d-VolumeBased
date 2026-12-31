@@ -8,22 +8,67 @@
 | 说 | TTS 文件、实时 PCM、手动导入的音频 | 播放声音，跟随音量张嘴、抬眉、带动头和身体 |
 | 静音 | 没有信号或低于门限 | 回到待机，保留眨眼、呼吸和模型物理效果 |
 
-## 本机启动
+## 安装 Python 包
 
-需要 Node.js 22.12 以上、支持 WebGL 的浏览器和你有权使用的 Yumi 模型。推荐使用桌面版 Chrome 或 Edge。
+需要 Python 3.11 或以上。发行包名是 `yumi-voice-stage`，导入名是 `yumi_voice_stage`。安装包含前端的 wheel 后，启动舞台无需 Node.js。
 
-1. 把 `yumi.rar` 放在项目根目录，首次启动会调用 7-Zip 解压所需的五个文件。也可自行解压，确保存在 `yumi/yumi.model3.json`。
-2. 阅读 [Live2D Cubism SDK for Web 的使用条款](https://www.live2d.com/zh-CHS/sdk/download/web/)。首次启动会从 Live2D 官方托管地址获取 Web Core 并校验文件。离线时可以预先放好 `public/live2dcubismcore.min.js`。
-3. 在项目目录运行下面的命令，打开 [本机舞台](http://127.0.0.1:5173/)。
+```sh
+python -m pip install ./python-dist/yumi_voice_stage-0.1.0-py3-none-any.whl
+yumi --help
+python -m yumi_voice_stage --version
+```
+
+从 Git 源码安装时，在项目根目录运行以下命令。只用动作计算或连接已有舞台时，可以跳过两条 npm 命令。构建页面需要 Node.js 22.12 或以上，无需模型和 Core。
 
 ```sh
 npm ci
-npm run dev
+npm run build:python
+python -m pip install -e .
 ```
 
-点 **试听示例** 即可用六秒合成测试音观察口型。把自己的语音文件拖进页面可以替换示例。再点 **麦克风** 或 **系统声音** 观察倾听动作。共享时需要勾选共享音频，可用的音源取决于浏览器与操作系统。使用耳机能减少 AI 自己的语音被麦克风拾取。
+### 直接计算动作
 
-原始压缩包、模型、Core 和构建产物都保留在本机。启动脚本只复制渲染依赖，将原始 8192 贴图缩至 4096 以节省显存，不会修改原文件。若要更换本地文件，先更新 `yumi/` 下的源文件再运行 `npm run prepare:assets`。
+已有渲染器时，可以在 Python 中逐帧计算 21 个 Cubism 参数。这个用法无需舞台服务、浏览器、模型或网络。
+
+```python
+from yumi_voice_stage import MotionDriver, rms_db, smooth_level
+
+actor = MotionDriver()
+level = 0.0
+for samples in ([0.0, 0.0], [0.2, -0.2], [0.0, 0.0]):
+    level = smooth_level(level, rms_db(samples), elapsed_ms=20)
+    params = actor.update(0.020, volume=level, emotion="happy", listen=0.3)
+    print(params["ParamMouthOpenY"], params["ParamAngleY"])
+```
+
+`rms_db` 接收归一化浮点样本。两路音频分别保留上一次的 `level`，平滑时间用毫秒。每个角色复用一个 `MotionDriver`，`update` 的第一项是本帧经过的秒数。只听时传 `volume=0`。返回值可在模型物理计算前写入渲染器。
+
+## 本机启动
+
+使用支持 WebGL 的浏览器和你有权使用的 Yumi 模型。请先阅读 [Live2D Cubism SDK for Web 的使用条款](https://www.live2d.com/zh-CHS/sdk/download/web/)。模型与 Cubism Core 不随包分发。将这六个文件放到同一个资源目录，保留下列相对路径。
+
+```text
+public/
+├── live2dcubismcore.min.js
+└── models/yumi/
+    ├── yumi.model3.json
+    ├── yumi.moc3
+    ├── yumi.physics3.json
+    ├── yumi.cdi3.json
+    └── yumi.8192/texture_00.png
+```
+
+已有上述目录时，直接指定路径。默认读取当前目录的 `public/`，也可以设置 `YUMI_ASSETS_DIR`。
+
+```sh
+yumi serve --assets ./public
+```
+
+打开 [本机舞台](http://127.0.0.1:5173/)。服务仅监听本机。修改端口可在各子命令后加 `--port 4173`，或统一设置 `YUMI_PORT`。所有 `yumi` 命令也可用 `python -m yumi_voice_stage` 运行。
+
+**从原始资源准备目录**。在源码仓库执行过 `npm ci` 后，把 `yumi.rar` 或解压出的 `yumi/` 放在根目录，运行 `npm run prepare:assets`。脚本用 7-Zip 解压压缩包，只复制上述模型文件，将 8192 贴图缩至 4096，不修改原文件。如果本地没有 Core，脚本会从 Live2D 官方托管地址获取并校验文件。离线使用时可以预先放好 `public/live2dcubismcore.min.js`。
+
+点 **试听示例** 即可用六秒合成测试音观察口型。把自己的语音文件拖进页面可以替换示例。再点 **麦克风** 或 **系统声音** 观察倾听动作。共享时需要勾选共享音频，可用的音源取决于浏览器与操作系统。使用耳机能减少 AI 自己的语音被麦克风拾取。
 
 ## 接到语音助手
 
@@ -31,24 +76,28 @@ npm run dev
 
 ### 已有语音文件
 
-[Python 示例](examples/yumi.py) 可直接导入或运行。前三种方式仅用 Python 标准库。
+在第二个终端运行以下命令。原来的 [Python 示例](examples/yumi.py) 也保留了旧参数。
 
 ```sh
-python examples/yumi.py
-python examples/yumi.py --listen user.wav
-python examples/yumi.py reply.wav
+yumi demo
+yumi listen user.wav
+yumi speak reply.wav
+yumi drive --listen 0.2 --volume 0.8 --emotion happy
+yumi stop
 ```
 
-第一条用音量指令模拟一轮对话，无声音。第二条让 Yumi 静默分析用户语音。第三条播放回复并驱动口型。也可在 Python 代码里调用以下函数。
+`demo` 用音量指令模拟一轮无声对话。`listen` 静默分析用户语音，`speak` 播放回复并驱动口型。也可直接在 Python 代码中调用。
 
 ```python
-from examples.yumi import drive, listen, speak
+from yumi_voice_stage import drive, listen, speak
 
 # 在收到用户语音和生成回复时分别调用
 listen(user_audio_bytes)
 drive(emotion="happy")
 speak(tts_audio_bytes)
 ```
+
+如果要同时连接多个端口，可以分别创建 `YumiClient(port=5173)` 和 `YumiClient(port=4173)`。从 `yumi_voice_stage` 导入 `YumiClient` 后，在实例上调用同名方法。HTTP 请求被拒绝时会抛出 `YumiError`。
 
 | HTTP POST 地址 | 请求体 | 用途 |
 | --- | --- | --- |
@@ -68,14 +117,13 @@ speak(tts_audio_bytes)
 - 仅接受本机程序的 WebSocket 客户端，连接时不带 `Origin`。同一时刻保留最新的一个接收页面和一个语音客户端。接口没有本机进程鉴权，开启转发后，本机其他程序也能连接，使用后请关闭接收。
 
 ```sh
-python -m pip install "websockets>=15"
-python examples/yumi.py --stream reply-16k-mono.wav
+yumi stream reply-16k-mono.wav
 ```
 
 在自己的程序中，可以从同一个连接读取用户语音并推送 TTS。持续对话时用独立的接收循环和发送循环。
 
 ```python
-from examples.yumi import audio_socket
+from yumi_voice_stage import audio_socket
 
 with audio_socket() as audio:
     mic_frame = audio.recv()      # 交给语音识别，没开启转发时会等待
@@ -101,12 +149,32 @@ with audio_socket() as audio:
 
 Yumi 的默认 LipSync 组为空。这里直接写入 `ParamMouthOpenY`、`ParamJawOpen` 等参数，在模型物理计算前更新头身姿态。口型按音量开合，不区分具体音素。可在浏览器控制台用 `window.yumi.state()` 查看两路强度及实际模型参数。
 
+## 开发与打包
+
 ```sh
+uv venv --python 3.12
+uv pip install -e '.[dev]'
+source .venv/bin/activate
+ruff check src tests examples
+mypy src/yumi_voice_stage
+pytest -q
+
+npm ci
 npm test
+npm run build:python
+uv build --out-dir python-dist
+```
+
+`npm run build:python` 编译浏览器页面到 `src/yumi_voice_stage/web/`，只复制指定的公共文件。改动前端后重新运行这一步，再构建 wheel 与源码包。Python 产物放在 `python-dist/`，避免被 Vite 清空。Python 测试使用临时目录和本机端口，不需要真实模型。
+
+开发前端时仍可使用原有的 Vite 服务。以下命令需要本机模型和 Core，启动前请关闭占用相同端口的服务。
+
+```sh
+npm run dev
 npm run build
 npx playwright install chromium
 npm run test:e2e
 npm run preview
 ```
 
-端到端测试使用合成音轨和真实 Yumi 模型，不调用真实麦克风或屏幕共享。预览服务使用端口 4173，可设置环境变量 `YUMI_PORT=4173` 供示例连接。AI 接口由 Vite 的开发和预览服务提供，单独托管 `dist/` 只能使用页面的本地功能。
+端到端测试使用合成音轨和真实 Yumi 模型，不调用真实麦克风或屏幕共享。预览服务使用端口 4173，可设置环境变量 `YUMI_PORT=4173` 供示例连接。Python 舞台和 Vite 开发、预览服务提供相同的 AI 接口。可用 `yumi serve --web-dir dist --assets public` 载入已有的 Vite 构建。单独托管 `dist/` 只能使用页面的本地功能。
