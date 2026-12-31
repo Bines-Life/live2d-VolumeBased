@@ -2,6 +2,7 @@ import { Renderer } from '@pixi/core'
 import { Container } from '@pixi/display'
 import { Live2DModel, type Cubism4InternalModel } from 'pixi-live2d-display/cubism4'
 import { MotionDriver, type Emotion } from './motion'
+import { createPhysicsStepper } from './physics'
 
 export async function createStage(canvas: HTMLCanvasElement) {
   const renderer = new Renderer({
@@ -19,18 +20,34 @@ export async function createStage(canvas: HTMLCanvasElement) {
   const internal = avatar.internalModel as Cubism4InternalModel
   const core = internal.coreModel
   const driver = new MotionDriver()
-  let frame = driver.update(0, 0)
-  const pose = { mouth: 0, headY: 0, bodyY: 0 }
+  const physics = internal.physics
+  const advance = physics && createPhysicsStepper(core.getModel().parameters.values, dt => physics.evaluate(core, dt))
+  internal.physics = undefined // Run physics in our pre-update hook instead of twice per draw.
+  let sample = (seconds: number) => driver.update(seconds, 0)
+  const pose = {
+    mouth: 0, eyeOpen: 1, gazeX: 0, gazeY: 0,
+    headX: 0, headY: 0, headZ: 0, bodyX: 0, bodyY: 0, bodyZ: 0, lean: 0,
+  }
 
-  // Yumi routes her head/body angles through physics. This hook runs just before
-  // physics, replacing the library's idle breath without suppressing hair motion.
-  internal.updateNaturalMovements = () => {
-    for (const [id, value] of Object.entries(frame)) core.setParameterValueById(id, value)
+  function drive(seconds: number) {
+    for (const [id, value] of Object.entries(sample(seconds))) core.setParameterValueById(id, value)
+  }
+  internal.updateNaturalMovements = dt => {
+    if (advance) advance(dt / 1000, drive)
+    else drive(dt / 1000)
   }
   internal.on('beforeModelUpdate', () => {
     pose.mouth = core.getParameterValueById('ParamMouthOpenY')
+    pose.eyeOpen = core.getParameterValueById('ParamEyeOpenL')
+    pose.gazeX = core.getParameterValueById('ParamEyeBallX')
+    pose.gazeY = core.getParameterValueById('ParamEyeBallY')
+    pose.headX = core.getParameterValueById('ParamAngleX2')
     pose.headY = core.getParameterValueById('ParamAngleY2')
+    pose.headZ = core.getParameterValueById('ParamAngleZ2')
+    pose.bodyX = core.getParameterValueById('ParamBodyAngleX2')
     pose.bodyY = core.getParameterValueById('ParamBodyAngleY2')
+    pose.bodyZ = core.getParameterValueById('ParamBodyAngleZ2')
+    pose.lean = core.getParameterValueById('Paramdown')
   })
 
   let zoom = 1
@@ -70,7 +87,7 @@ export async function createStage(canvas: HTMLCanvasElement) {
       layout()
     },
     draw(deltaMs: number, listen: number, speak: number, emotion: Emotion, intensity: number) {
-      frame = driver.update(deltaMs / 1000, speak, emotion, intensity, listen)
+      sample = seconds => driver.update(seconds, speak, emotion, intensity, listen)
       avatar.update(deltaMs)
       renderer.render(stage)
     },
