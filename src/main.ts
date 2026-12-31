@@ -39,11 +39,12 @@ function setEmotion(value: Emotion) {
 }
 emotions.forEach(item => { item.onclick = () => setEmotion(item.dataset.emotion as Emotion) })
 
+const setIntensity = slider('intensity', v => { intensity = v / 100 }, '%')
 const settings = [
   slider('gain', v => { listen.audio.gain = speak.audio.gain = v }, ' dB'),
   slider('threshold', v => { listen.audio.threshold = speak.audio.threshold = v }, ' dBFS'),
   slider('smoothing', v => { listen.audio.smoothing = speak.audio.smoothing = v }, ' ms'),
-  slider('intensity', v => { intensity = v / 100 }, '%'),
+  setIntensity,
 ]
 button('reset').onclick = () => settings.forEach(reset => reset())
 const setVolume = slider('volume', value => { speak.audio.volume = value / 100 })
@@ -153,7 +154,13 @@ button('connect').onclick = () => {
   }
   void speak.audio.unlock().catch(notify)
   void listen.audio.unlock().catch(notify)
-  connection = connectBridge(receive, connectionState)
+  connection = connectBridge(receive, connectionState, (op, input) => {
+    if (!stage) throw new Error('模型尚未就绪')
+    if (op === 'model') return stage.controls.model
+    if (op === 'state') return stageState()
+    if (op === 'control') return control(input)
+    throw new Error('未知请求')
+  })
 }
 forward.onchange = async () => {
   try {
@@ -168,8 +175,28 @@ forward.onchange = async () => {
 let lastFrame = performance.now()
 let lastUi = 0
 const state = { listen: 0, speak: 0, emotion: 'neutral' as Emotion, preview: false }
+function control(patch: unknown) {
+  if (!stage?.ready) throw new Error('模型尚未就绪')
+  const command = stage.controls.apply(patch)
+  previewStart = undefined
+  if (command.reset) {
+    setEmotion('neutral')
+    setIntensity('100')
+  }
+  if (command.intensity !== undefined) {
+    setIntensity(String(command.intensity * 100))
+    intensity = command.intensity
+  }
+  if (command.emotion) setEmotion(command.emotion)
+  if (command.listen !== undefined) listen.drive(command.listen)
+  if (command.volume !== undefined) speak.drive(command.volume)
+  return { ok: true }
+}
+function stageState() {
+  return { ...state, intensity, ready: !!stage?.ready, ...stage?.pose, ...stage?.state() }
+}
 Object.assign(window, {
-  yumi: { state: () => ({ ...state, ready: !!stage, ...stage?.pose }) },
+  yumi: { state: stageState, model: () => structuredClone(stage?.controls.model), control },
 })
 function render(now: number) {
   const incoming = listen.sample()

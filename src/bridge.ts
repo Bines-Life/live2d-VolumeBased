@@ -8,10 +8,14 @@ export interface DriveCommand {
 }
 
 export type BridgeState = 'connecting' | 'connected' | 'disconnected'
+export type ModelOperation = 'model' | 'state' | 'control'
+export type ModelRequest = (op: ModelOperation, input: unknown) => object
 // The first byte of an audio file sent to a page is this channel's index.
 export const audioChannels = ['speak', 'listen'] as const
 export const pcmChannel = 2
 export const pcmFrameLimit = 16 * 1024
+export const controlLimit = 32 * 1024
+export const replyLimit = 128 * 1024
 export const pcmBacklogLimit = 2 * 16_000 * 2 // Two seconds of 16 kHz mono PCM16LE.
 
 export function validPcmSize(bytes: number) {
@@ -28,12 +32,14 @@ export interface BridgeConnection {
 }
 
 export function parseDriveCommand(text: string): DriveCommand | null {
-  let value: unknown
   try {
-    value = JSON.parse(text)
+    return driveFields(JSON.parse(text))
   } catch {
     return null
   }
+}
+
+function driveFields(value: unknown): DriveCommand | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const entries = Object.entries(value)
   if (!entries.length) return null
@@ -50,6 +56,7 @@ export function parseDriveCommand(text: string): DriveCommand | null {
 export function connectBridge(
   onMessage: (message: DriveCommand | AudioMessage) => void,
   onState: (state: BridgeState) => void,
+  onRequest?: ModelRequest,
 ): BridgeConnection {
   onState('connecting')
   const url = new URL('/api/receiver', window.location.href)
@@ -60,7 +67,19 @@ export function connectBridge(
   socket.onopen = () => onState('connected')
   socket.onmessage = ({ data }) => {
     if (typeof data === 'string') {
-      const command = parseDriveCommand(data)
+      let message
+      try { message = JSON.parse(data) } catch { return }
+      if (onRequest && Number.isSafeInteger(message?.rpc)) {
+        const { rpc, op, input } = message
+        try {
+          const result = onRequest(op, input)
+          socket.send(JSON.stringify({ rpc, result }))
+        } catch (error) {
+          socket.send(JSON.stringify({ rpc, error: error instanceof Error ? error.message : '控制失败' }))
+        }
+        return
+      }
+      const command = driveFields(message)
       if (command) onMessage(command)
     } else if (data instanceof ArrayBuffer && data.byteLength > 1) {
       const bytes = new Uint8Array(data)
