@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#f6f7fb" />
+  <title>Yumi Studio · Live2D 音量驱动</title>
+  <link rel="icon" href="/yumi.svg" />
+  <script src="/live2dcubismcore.min.js"></script>
+  <script type="module" src="/src/main.ts"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><img src="/yumi.svg" alt="" width="40" height="40"/>Yumi Studio</div>
+    <span class="subtitle">Live2D 音量驱动</span>
+    <button id="ai" class="outline" aria-haspopup="dialog"><i data-icon="Cable"></i><span>AI 接入</span></button>
+    <button id="help" class="icon" aria-label="使用说明" title="使用说明"><i data-icon="CircleHelp"></i></button>
+  </header>
+
+  <main>
+    <div class="preview">
+      <section id="stage" aria-label="Live2D 舞台" data-bg="dawn">
+        <div class="art" aria-hidden="true">
+          <div class="orbit"></div>
+          <b></b><b></b><b></b><b></b><b></b><b></b>
+          <svg viewBox="0 0 1000 200" preserveAspectRatio="none">
+            <path id="ribbon"></path>
+          </svg>
+        </div>
+        <canvas id="avatar" aria-label="Yumi，拖动可调整位置"></canvas>
+        <div id="loading" role="status">正在加载 Yumi…</div>
+        <div class="badge"><span class="dot"></span>Yumi<span class="separator"></span><span id="status">待机中</span></div>
+        <div class="tools">
+          <button class="glass icon" id="background" title="切换背景" aria-label="切换背景" popovertarget="colors"><i data-icon="Palette"></i></button>
+          <div id="colors" popover>
+            <button data-bg="dawn" title="云霞" aria-label="云霞"></button>
+            <button data-bg="sea" title="晴空" aria-label="晴空"></button>
+            <button data-bg="night" title="夜空" aria-label="夜空"></button>
+            <button data-bg="green" title="绿幕" aria-label="绿幕"></button>
+            <button data-bg="clear" title="透明" aria-label="透明"></button>
+          </div>
+          <button class="glass icon" id="expand" title="全屏预览" aria-label="全屏预览"><i data-icon="Maximize"></i></button>
+        </div>
+        <div class="zoom glass">
+          <button class="icon" id="smaller" aria-label="缩小"><i data-icon="Minus"></i></button>
+          <span id="scale">100%</span>
+          <button class="icon" id="bigger" aria-label="放大"><i data-icon="Plus"></i></button>
+          <span class="separator"></span>
+          <button class="icon" id="center" title="重置视角" aria-label="重置视角"><i data-icon="Scan"></i></button>
+        </div>
+      </section>
+
+      <section class="player card" aria-label="音频播放">
+        <button class="round" id="play" aria-label="播放" title="播放"><i data-icon="Play"></i></button>
+        <button class="icon" id="stop" aria-label="停止" title="停止"><i data-icon="Square"></i></button>
+        <div class="track">
+          <div class="row">
+            <strong id="trackName">示例音频</strong>
+            <span id="time">0:00 / 0:06</span>
+          </div>
+          <div class="timeline">
+            <canvas id="wave"></canvas>
+            <input id="seek" aria-label="播放进度" type="range" min="0" max="6" step=".01" value="0" />
+          </div>
+        </div>
+        <div class="speaker">
+          <button class="icon" id="mute" aria-label="静音" title="静音"><i data-icon="Volume2"></i></button>
+          <input id="volume" aria-label="输出音量" type="range" min="0" max="100" value="75" />
+        </div>
+      </section>
+    </div>
+
+    <aside class="card">
+      <section>
+        <div class="row">
+          <h2><i data-icon="Ear"></i>AI 听到的声音</h2>
+          <output id="decibels">−∞ dBFS</output>
+        </div>
+        <div class="sources" role="group" aria-label="选择音源">
+          <button id="mic" aria-pressed="false"><i data-icon="Mic"></i>麦克风</button>
+          <button id="share" aria-pressed="false"><i data-icon="MonitorSpeaker"></i>系统声音</button>
+          <button id="inputStop" aria-label="停止输入" title="停止输入" disabled><i data-icon="Square"></i></button>
+        </div>
+        <div id="meter" class="meter" role="meter" aria-label="AI 输入电平" aria-valuemin="-100" aria-valuemax="0" aria-valuenow="-100"><div></div></div>
+      </section>
+      <section>
+        <div class="row">
+          <h2><i data-icon="AudioLines"></i>AI 说出的声音</h2>
+          <output id="outputDb">−∞ dBFS</output>
+        </div>
+        <input id="choose" type="file" accept="audio/*,.wav,.m4a,.ogg,.mp3,.flac,.aac" hidden />
+        <div class="row">
+          <button class="primary" id="file"><i data-icon="Upload"></i>导入音频</button>
+          <button id="demo" class="outline"><i data-icon="Play"></i>试听示例</button>
+        </div>
+        <div id="outputMeter" class="meter" role="meter" aria-label="AI 输出电平" aria-valuemin="-100" aria-valuemax="0" aria-valuenow="-100"><div></div></div>
+      </section>
+
+      <section class="adjust">
+        <div class="row">
+          <h2><i data-icon="SlidersHorizontal"></i>驱动调节</h2>
+          <button id="reset"><i data-icon="RotateCcw"></i>重置</button>
+        </div>
+        <label>输入增益<output for="gain"></output>
+          <input type="range" id="gain" min="-12" max="30" value="0" /></label>
+        <label>静音门限<output for="threshold"></output>
+          <input type="range" id="threshold" min="-80" max="-15" value="-50" /></label>
+        <label>平滑时间<output for="smoothing"></output>
+          <input type="range" id="smoothing" min="40" max="400" value="120" step="10" /></label>
+        <label>动作幅度<output for="intensity"></output>
+          <input type="range" id="intensity" min="0" max="200" value="100" step="5" /></label>
+      </section>
+
+      <section>
+        <h2><i data-icon="Smile"></i>角色情绪</h2>
+        <div class="emotions" role="group" aria-label="表情">
+          <button data-emotion="neutral" aria-pressed="true"><img src="/faces.svg#neutral" alt=""/>自然</button>
+          <button data-emotion="happy" aria-pressed="false"><img src="/faces.svg#happy" alt=""/>开心</button>
+          <button data-emotion="sad" aria-pressed="false"><img src="/faces.svg#sad" alt=""/>难过</button>
+          <button data-emotion="surprised" aria-pressed="false"><img src="/faces.svg#surprised" alt=""/>惊讶</button>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <dialog id="connection">
+    <div class="row"><h2><i data-icon="Cable"></i>本机 AI 接入</h2><button class="icon close" aria-label="关闭"><i data-icon="X"></i></button></div>
+    <p>开启后，本机脚本可向当前页面发送音量、情绪或音频。每次只连接一个页面。</p>
+    <h3>发送音量和情绪</h3>
+    <pre id="driveExample"></pre>
+    <p>listen 控制倾听，volume 控制说话。取值为 0 到 1，停发后自动回落。情绪可选 neutral、happy、sad 或 surprised。</p>
+    <h3>发送音频文件</h3>
+    <pre id="speakExample"></pre>
+    <p>用 /api/speak 播放语音并驱动口型，用 /api/listen 静默分析 AI 听到的音频。每次最多 16 MiB。</p>
+    <label class="forward"><input id="forward" type="checkbox" disabled />允许本机 AI 读取麦克风或共享音频</label>
+    <p id="inputExample"></p>
+    <button class="primary" id="connect">开启 AI 接收</button>
+  </dialog>
+  <dialog id="instructions">
+    <div class="row"><h2><i data-icon="CircleHelp"></i>使用说明</h2><button class="icon close" aria-label="关闭"><i data-icon="X"></i></button></div>
+    <h3>先试一下</h3>
+    <p>点击「试听示例」，或把 AI 的语音文件拖进窗口，观察口型。开启麦克风或系统声音后，Yumi 会对听到的声音点头和抬眼，两路可同时运行。共享时请勾选「共享音频」。</p>
+    <h3>调整动作</h3>
+    <p>说话时嘴张不开就提高输入增益，环境声也会触发就提高静音门限。平滑时间越长，闭嘴越慢。动作幅度只调整头部和身体动作。</p>
+    <h3>声音与隐私</h3>
+    <p>麦克风和共享声音默认只在浏览器分析，不会返听。点击「停止输入」释放设备。播放器音量不影响口型。可通过「AI 接入」开启本机通信。</p>
+    <h3>调整画面</h3>
+    <p>拖动角色调整位置，滚轮缩放。全屏后移开鼠标可隐藏工具栏，按 Esc 退出。按空格可播放或暂停。</p>
+  </dialog>
+  <div role="alert" id="notice" hidden></div>
+</body>
+</html>

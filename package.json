@@ -18,9 +18,10 @@
   },
   "dependencies": {
     "@fontsource-variable/manrope": "^5.2.0",
+    "@pixi/core": "6.5.10",
+    "@pixi/display": "6.5.10",
     "lucide": "^0.577.0",
     "pixi-live2d-display": "0.4.0",
-    "pixi.js": "6.5.10",
     "ws": "^8.18.3"
   },
   "devDependencies": {

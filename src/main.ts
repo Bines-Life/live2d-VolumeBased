@@ -1,0 +1,202 @@
+import './style.css'
+import { demoSamples } from './audio'
+import { connectBridge, type AudioMessage, type BridgeConnection, type BridgeState, type DriveCommand } from './bridge'
+import { Channel } from './channel'
+import type { Emotion } from './motion'
+import { button, configureStage, el, input, playerView, slider, updateMeter } from './view'
+import type { createStage } from './stage'
+
+const listen = new Channel('listen')
+const speak = new Channel('speak')
+const player = playerView(demoSamples(8000))
+let stage: Awaited<ReturnType<typeof createStage>> | undefined
+let emotion: Emotion = 'neutral'
+let intensity = 1
+let fileName = ''
+let alertTimer: ReturnType<typeof setTimeout>
+function notify(error: unknown) {
+  const notice = el('notice')
+  notice.textContent = error instanceof Error ? error.message : String(error)
+  notice.hidden = false
+  clearTimeout(alertTimer)
+  alertTimer = setTimeout(() => { notice.hidden = true }, 4600)
+}
+listen.audio.onError = speak.audio.onError = notify
+
+const emotions = document.querySelectorAll<HTMLButtonElement>('[data-emotion]')
+function setEmotion(value: Emotion) {
+  emotion = value
+  emotions.forEach(item => item.setAttribute('aria-pressed', String(item.dataset.emotion === emotion)))
+}
+emotions.forEach(item => { item.onclick = () => setEmotion(item.dataset.emotion as Emotion) })
+
+const settings = [
+  slider('gain', v => { listen.audio.gain = speak.audio.gain = v }, ' dB'),
+  slider('threshold', v => { listen.audio.threshold = speak.audio.threshold = v }, ' dBFS'),
+  slider('smoothing', v => { listen.audio.smoothing = speak.audio.smoothing = v }, ' ms'),
+  slider('intensity', v => { intensity = v / 100 }, '%'),
+]
+button('reset').onclick = () => settings.forEach(reset => reset())
+const setVolume = slider('volume', value => { speak.audio.volume = value / 100 })
+let previous = '75'
+button('mute').onclick = () => {
+  if (speak.audio.volume) {
+    previous = input('volume').value
+    setVolume('0')
+  } else setVolume(previous)
+}
+
+// Changing the input never cancels TTS. Changing the output never starts a mic.
+button('mic').onclick = () => listen.select().microphone().catch(notify)
+button('share').onclick = () => listen.select().share().catch(notify)
+button('inputStop').onclick = () => listen.stop()
+button('file').onclick = () => input('choose').click()
+function playFile(file?: File) {
+  if (!file) return
+  fileName = file.name
+  void speak.select().play(file).catch(notify)
+}
+input('choose').onchange = () => {
+  playFile(input('choose').files?.[0])
+  input('choose').value = ''
+}
+window.ondragover = event => event.preventDefault()
+window.ondrop = event => {
+  event.preventDefault()
+  playFile(event.dataTransfer?.files[0])
+}
+button('demo').onclick = () => speak.select().demo().catch(notify)
+button('play').onclick = () => {
+  const { status } = speak.sample()
+  if (status === 'playing') speak.audio.pause()
+  else if (status === 'idle') void speak.select().demo().catch(notify)
+  else void speak.audio.resume().catch(notify)
+}
+button('stop').onclick = () => speak.stop()
+input('seek').oninput = () => {
+  const seconds = input('seek').valueAsNumber
+  if (speak.sample().status === 'idle') {
+    void speak.select().demo().then(() => speak.audio.seek(seconds)).catch(notify)
+  } else speak.audio.seek(seconds)
+}
+window.onkeydown = event => {
+  if (event.code === 'Space' && event.target === document.body && !event.repeat) {
+    event.preventDefault()
+    button('play').click()
+  }
+}
+
+function receive(message: DriveCommand | AudioMessage) {
+  if ('channel' in message) {
+    const target = message.channel === 'speak' ? speak : listen
+    void target.select(true).play(message.audio).catch(notify)
+  } else if (message.stop) {
+    listen.stop(true)
+    speak.stop(true)
+    setEmotion('neutral')
+  } else {
+    if (message.listen !== undefined) listen.drive(message.listen)
+    if (message.volume !== undefined) speak.drive(message.volume)
+    if (message.emotion) setEmotion(message.emotion)
+  }
+}
+
+let connection: BridgeConnection | undefined
+const forward = input('forward')
+const dialog = el<HTMLDialogElement>('connection')
+button('ai').onclick = () => dialog.showModal()
+button('help').onclick = () => el<HTMLDialogElement>('instructions').showModal()
+document.querySelectorAll<HTMLButtonElement>('.close').forEach(b => {
+  b.onclick = () => b.closest('dialog')?.close()
+})
+el('driveExample').textContent = 'POST ' + location.origin + '/api/drive\n{"listen":0.3,"volume":0.8,"emotion":"happy"}'
+el('speakExample').textContent = 'POST ' + location.origin + '/api/speak\nContent-Type: audio/wav'
+el('inputExample').textContent = 'ws://' + location.host + '/api/input · PCM16LE / 16 kHz / 单声道。开启后，本机程序可通过该地址读取实时输入。'
+
+function connectionState(state: BridgeState) {
+  const connected = state === 'connected'
+  button('ai').setAttribute('aria-pressed', String(connected))
+  button('ai').querySelector('span')!.textContent = connected ? 'AI 已连接' : 'AI 接入'
+  button('connect').textContent = connected ? '关闭 AI 接收' : state === 'connecting' ? '连接中…' : '开启 AI 接收'
+  button('connect').disabled = state === 'connecting'
+  forward.disabled = !connected
+  if (state === 'disconnected') {
+    forward.checked = false
+    void listen.audio.setInputSink(null)
+    listen.stop(true)
+    speak.stop(true)
+    connection = undefined
+  }
+}
+button('connect').onclick = () => {
+  if (connection) {
+    connection.close()
+    dialog.close()
+    return
+  }
+  void speak.audio.unlock().catch(notify)
+  void listen.audio.unlock().catch(notify)
+  connection = connectBridge(receive, connectionState)
+}
+forward.onchange = async () => {
+  try {
+    await listen.audio.setInputSink(forward.checked && connection ? connection.sendInput : null)
+  } catch (error) {
+    forward.checked = false
+    dialog.close()
+    notify(error)
+  }
+}
+
+let lastFrame = performance.now()
+let lastUi = 0
+const state = { listen: 0, speak: 0 }
+Object.assign(window, {
+  yumi: { state: () => ({ ...state, emotion, ready: !!stage, ...stage?.pose }) },
+})
+function render(now: number) {
+  const incoming = listen.sample()
+  const outgoing = speak.sample()
+  state.listen = incoming.level
+  state.speak = outgoing.level
+  stage?.draw(Math.min(100, Math.max(1, now - lastFrame)), state.listen, state.speak, emotion, intensity)
+  lastFrame = now
+  if (now - lastUi > 40) {
+    lastUi = now
+    const live = incoming.kind === 'mic' || incoming.kind === 'share'
+    const hearing = incoming.status === 'playing' || incoming.direct
+    const talking = outgoing.status === 'playing' || outgoing.direct
+    const label = talking ? (hearing ? '边听边说' : '说话中') : hearing ? '倾听中' : '待机中'
+    const status = forward.checked && live && hearing ? label + ' · 转发中' : label
+    if (el('status').textContent !== status) el('status').textContent = status
+    for (const name of ['mic', 'share']) button(name).setAttribute('aria-pressed', String(incoming.kind === name))
+    button('inputStop').disabled = !hearing && incoming.status !== 'loading'
+    updateMeter('meter', 'decibels', incoming)
+    updateMeter('outputMeter', 'outputDb', outgoing)
+    const track = outgoing.direct ? 'AI 音量指令' : outgoing.kind === 'file' ?
+      (outgoing.remote ? 'AI 合成语音' : fileName) : '示例音频'
+    if (el('trackName').textContent !== track) el('trackName').textContent = track
+    player(outgoing, speak.audio.samplesForWaveform)
+  }
+  requestAnimationFrame(render)
+}
+requestAnimationFrame(render)
+
+async function load() {
+  try {
+    const { createStage } = await import('./stage')
+    stage = await createStage(el<HTMLCanvasElement>('avatar'))
+    configureStage(stage)
+    el('loading').hidden = true
+  } catch (error) {
+    console.error(error)
+    el('loading').textContent = 'Yumi 加载失败，请检查 WebGL 和模型资源后刷新。'
+  }
+}
+void load()
+window.addEventListener('pagehide', event => {
+  connection?.close()
+  void listen.audio.dispose()
+  void speak.audio.dispose()
+  if (!event.persisted) stage?.destroy()
+})
