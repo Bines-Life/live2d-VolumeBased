@@ -9,7 +9,7 @@ export default defineConfig({
   timeout: 40000,
   use: {
     baseURL: 'http://127.0.0.1:4281',
-    launchOptions: { args: ['--enable-unsafe-swiftshader', '--mute-audio'] },
+    launchOptions: { args: ['--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader', '--mute-audio'] },
   },
   webServer: {
     command: 'npm run preview -- --port 4281',

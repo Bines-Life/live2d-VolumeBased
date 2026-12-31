@@ -2,6 +2,7 @@ import './style.css'
 import { demoSamples } from './audio'
 import { connectBridge, type AudioMessage, type BridgeConnection, type BridgeState, type DriveCommand } from './bridge'
 import { Channel } from './channel'
+import { inspector } from './inspector'
 import type { Emotion } from './motion'
 import { conversationPreview } from './preview'
 import { button, configureStage, el, input, playerView, slider, updateMeter } from './view'
@@ -11,6 +12,8 @@ const listen = new Channel('listen')
 const speak = new Channel('speak')
 const player = playerView(demoSamples(8000))
 let stage: Awaited<ReturnType<typeof createStage>> | undefined
+let refreshZoom: ReturnType<typeof configureStage> | undefined
+let refreshInspector: ReturnType<typeof inspector> | undefined
 let emotion: Emotion = 'neutral'
 let intensity = 1
 let fileName = ''
@@ -218,7 +221,14 @@ function render(now: number) {
   lastFrame = now
   if (now - lastUi > 40) {
     lastUi = now
-    preview.disabled = !stage || busy
+    refreshZoom?.()
+    refreshInspector?.()
+    preview.disabled = !stage?.ready || busy
+    if (stage) {
+      el('loading').hidden = stage.ready
+      button('modelToggle').disabled = !stage.ready
+      el('modelPanel').inert = !stage.ready
+    }
     preview.title = busy ? '请先暂停播放或停止输入' : cue ? '停止预览' : '静音演示一轮对话'
     preview.setAttribute('aria-pressed', String(state.preview))
     endPreview.hidden = !cue
@@ -247,9 +257,13 @@ requestAnimationFrame(render)
 async function load() {
   try {
     const { createStage } = await import('./stage')
-    stage = await createStage(el<HTMLCanvasElement>('avatar'))
-    configureStage(stage)
-    el('loading').hidden = true
+    const canvas = el<HTMLCanvasElement>('avatar')
+    canvas.addEventListener('webglcontextlost', () => {
+      el('loading').textContent = '正在恢复 WebGL 画面，若长时间未恢复请刷新页面'
+    })
+    stage = await createStage(canvas)
+    refreshZoom = configureStage(stage)
+    refreshInspector = inspector(stage, control, () => ({ emotion, intensity }))
   } catch (error) {
     console.error(error)
     el('loading').textContent = 'Yumi 加载失败，请检查 WebGL 和模型资源后刷新。'

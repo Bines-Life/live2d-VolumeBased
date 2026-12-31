@@ -13,6 +13,7 @@
   <header>
     <div class="brand"><img src="/yumi.svg" alt="" width="40" height="40"/>Yumi Studio</div>
     <span class="subtitle">Live2D 音量驱动</span>
+    <button id="modelToggle" class="outline" aria-label="模型控制" title="模型控制" aria-pressed="false" aria-controls="modelPanel" disabled><i data-icon="Boxes"></i><span>模型控制</span></button>
     <button id="ai" class="outline" aria-haspopup="dialog"><i data-icon="Cable"></i><span>AI 接入</span></button>
     <button id="help" class="icon" aria-label="使用说明" title="使用说明"><i data-icon="CircleHelp"></i></button>
   </header>
@@ -73,7 +74,7 @@
       </section>
     </div>
 
-    <aside class="card">
+    <aside class="card" id="audioPanel">
       <section>
         <div class="row">
           <h2><i data-icon="Ear"></i>AI 听到的声音</h2>
@@ -130,14 +131,51 @@
         </div>
       </section>
     </aside>
+    <aside class="card" id="modelPanel" hidden aria-label="模型控制">
+      <div class="row">
+        <h2><i data-icon="Boxes"></i>模型控制</h2>
+        <button id="backToAudio"><i data-icon="AudioLines"></i>声音调节</button>
+      </div>
+      <div id="modelTabs" role="group" aria-label="模型控制分类">
+        <button data-tab="expressions" aria-pressed="true">造型</button>
+        <button data-tab="transform" aria-pressed="false">变换</button>
+        <button data-tab="parameters" aria-pressed="false">参数</button>
+        <button data-tab="parts" aria-pressed="false">部件</button>
+      </div>
+      <div id="filterBar" class="row" hidden>
+        <input type="search" id="filterModel" aria-label="搜索名称或 ID" placeholder="搜索名称或 ID"/>
+        <button id="onlyOverrides" aria-pressed="false">已接管</button>
+      </div>
+      <div id="modelList"></div>
+      <div class="row" id="modelActions">
+        <button id="releaseModel" title="重置模型，保留音频"><i data-icon="RotateCcw"></i>重置模型</button>
+        <button class="primary" id="showJson" aria-haspopup="dialog"><i data-icon="Braces"></i>API 指令</button>
+      </div>
+    </aside>
   </main>
 
+  <dialog id="jsonDialog">
+    <div class="row"><h2><i data-icon="Braces"></i>API 指令</h2><button class="icon close" aria-label="关闭"><i data-icon="X"></i></button></div>
+    <p>复制当前设置到 <code>POST /api/control</code>，或编辑后直接在舞台试用。发送 <code>null</code> 可释放参数。</p>
+    <textarea id="modelJson" aria-label="模型控制 JSON" spellcheck="false"></textarea>
+    <p id="jsonError" role="alert" hidden></p>
+    <div class="row">
+      <button id="copyJson"><i data-icon="Copy"></i><span>复制 JSON</span></button>
+      <button class="primary" id="applyJson">应用到舞台</button>
+    </div>
+  </dialog>
   <dialog id="connection">
     <div class="row"><h2><i data-icon="Cable"></i>本机 AI 接入</h2><button class="icon close" aria-label="关闭"><i data-icon="X"></i></button></div>
     <p>开启后，本机脚本可向当前页面发送音量、情绪或音频。每次只连接一个页面。</p>
     <h3>发送音量和情绪</h3>
     <pre id="driveExample"></pre>
     <p>listen 控制倾听，volume 控制说话。取值为 0 到 1，停发后自动回落。情绪可选 neutral、happy、sad 或 surprised。</p>
+    <h3>控制模型</h3>
+    <pre>GET /api/model
+GET /api/state
+POST /api/control
+{"transform":{"rotation":8},"motion":"wave"}</pre>
+    <p>查询模型可用参数与当前值。在「模型控制」中搭配造型、调节参数后，点「API 指令」复制 JSON。</p>
     <h3>发送音频文件</h3>
     <pre id="speakExample"></pre>
     <p>用 /api/speak 播放语音并驱动口型，用 /api/listen 静默分析 AI 听到的音频。每次最多 16 MiB。</p>
