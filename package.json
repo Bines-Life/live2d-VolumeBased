@@ -8,6 +8,7 @@
   },
   "scripts": {
     "prepare:assets": "node scripts/prepare-assets.mjs",
+    "import:assets": "node scripts/prepare-assets.mjs --import",
     "predev": "npm run prepare:assets",
     "dev": "vite",
     "prebuild": "npm run prepare:assets",

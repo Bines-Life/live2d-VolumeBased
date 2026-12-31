@@ -34,6 +34,7 @@ namespaces = false
 yumi_voice_stage = [
   "py.typed", "poses.json", "web/index.html", "web/yumi.svg", "web/faces.svg", "web/pcm-processor.js",
   "web/assets/*.css", "web/assets/*.js", "web/assets/*.woff2", "web/*.txt",
+  "web/models/yumi/*.json", "web/models/yumi/yumi.moc3", "web/models/yumi/yumi.8192/texture_00.png",
 ]
 
 [tool.pytest.ini_options]

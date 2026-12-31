@@ -8,10 +8,20 @@ playwright-report/
 *.log
 .env*
 
-# 用户的原始模型、解压结果与本机 Cubism Core 不随源码分发
+# 只跟踪 Yumi 舞台使用的六个文件
 /*.rar
 /yumi/
-/public/models/
+/public/models/*
+!/public/models/yumi/
+/public/models/yumi/*
+!/public/models/yumi/yumi.moc3
+!/public/models/yumi/yumi.model3.json
+!/public/models/yumi/yumi.physics3.json
+!/public/models/yumi/yumi.actions.json
+!/public/models/yumi/yumi.cdi3.json
+!/public/models/yumi/yumi.8192/
+/public/models/yumi/yumi.8192/*
+!/public/models/yumi/yumi.8192/texture_00.png
 /public/live2dcubismcore.min.js
 
 # Python

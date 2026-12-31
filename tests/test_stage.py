@@ -1,5 +1,7 @@
 import asyncio
+import hashlib
 import http.client
+import io
 import json
 import threading
 import wave
@@ -13,7 +15,23 @@ from websockets.sync.client import connect
 
 from yumi_voice_stage import YumiClient, YumiError, drive, listen, speak
 from yumi_voice_stage.cli import main
-from yumi_voice_stage.server import create_app
+from yumi_voice_stage.server import _core_path, create_app
+
+
+def test_core_download_is_verified_and_reused(tmp_path, monkeypatch):
+    assets = tmp_path / "assets"
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("yumi_voice_stage.server._CORE_SHA256", hashlib.sha256(b"ok").hexdigest())
+    responses = iter([b"invalid", b"ok"])
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: io.BytesIO(next(responses)))
+    with pytest.raises(OSError, match="校验失败"):
+        _core_path(assets)
+    cached = _core_path(assets)
+    assert cached.read_bytes() == b"ok"
+    assert _core_path(assets) == cached
+    assets.mkdir()
+    (assets / cached.name).write_bytes(b"offline")
+    assert _core_path(assets).read_bytes() == b"offline"
 
 
 @pytest.fixture

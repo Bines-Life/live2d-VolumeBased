@@ -24,8 +24,8 @@ def build_parser() -> argparse.ArgumentParser:
     stage.add_argument(
         "--assets",
         type=Path,
-        default=Path(os.getenv("YUMI_ASSETS_DIR", "public")),
-        help="包含 models/yumi 和 Cubism Core 的目录，默认 public",
+        default=os.getenv("YUMI_ASSETS_DIR"),
+        help="自定义 models/yumi 资源目录，默认使用内置模型",
     )
     stage.add_argument("--web-dir", type=Path, help="使用指定的前端构建目录覆盖内置页面")
     commands.add_parser("demo", parents=[common], help="无声演示倾听和说话")

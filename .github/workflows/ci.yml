@@ -56,9 +56,53 @@ jobs:
           assert (web / "pcm-processor.js").is_file()
           assert any(file.name.endswith(".js") for file in (web / "assets").iterdir())
           assert not (web / "live2dcubismcore.min.js").is_file()
-          assert not (web / "models").is_dir()
+          model = web / "models" / "yumi"
+          for name in ("yumi.model3.json", "yumi.moc3", "yumi.cdi3.json", "yumi.physics3.json",
+                       "yumi.actions.json", "yumi.8192/texture_00.png"):
+              assert (model / name).is_file(), name
+          assert not (model / "yumi.vtube.json").is_file()
           PY
       - uses: actions/upload-artifact@v4
         with:
           name: yumi-voice-stage
           path: python-dist/*
+
+  release:
+    needs: [test, package]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: release-main
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: yumi-voice-stage
+          path: python-dist
+      - name: Publish a new version after all checks pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version package.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          if git show-ref --quiet --verify "refs/tags/$tag"; then
+            echo "$tag already exists. Skipping publication."
+            exit 0
+          fi
+          if git tag --list 'v[0-9]*' | grep -q .; then
+            previous=$(git show "$BEFORE:package.json" | jq -r .version)
+            if [[ "$previous" == "$version" ]]; then exit 0; fi
+            [[ "$(printf '%s\n' "$previous" "$version" | sort -V | tail -1)" == "$version" ]]
+          fi
+          wheel="python-dist/yumi_voice_stage-$version-py3-none-any.whl"
+          source="python-dist/yumi_voice_stage-$version.tar.gz"
+          test -s "$wheel" && test -s "$source" || { echo "Python and npm versions must match"; exit 1; }
+          gh release create "$tag" "$wheel" "$source" --target "$GITHUB_SHA" \
+            --title "Yumi Studio $tag" --generate-notes \
+            --notes "内含 Yumi 模型、造型和动作。使用 Python 3.11 或更高版本，下载 wheel 后执行 \`python -m pip install ${wheel##*/}\`，再运行 \`yumi serve\`。首次启动需联网获取 Cubism Core。打开 http://127.0.0.1:5173/ 即可使用。"

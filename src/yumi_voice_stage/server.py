@@ -1,12 +1,17 @@
 """Local-only HTTP and WebSocket bridge, compatible with server/bridge.ts."""
 
 import asyncio
+import hashlib
 import json
+import os
+import tempfile
+import urllib.request
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
+from . import __version__
 from .protocol import (
     AUDIO_LIMIT,
     COMMAND_LIMIT,
@@ -254,9 +259,43 @@ def _file(path: Path) -> Callable[[web.Request], Awaitable[web.FileResponse]]:
     return serve_file
 
 
-def create_app(assets: Path, *, web_dir: Path | None = None) -> web.Application:
+_CORE = "live2dcubismcore.min.js"
+_CORE_SHA256 = "25ae938cb4fe282ce189b357bcc97e603d1e1f7ec78bf04150d401c23cdc792f"
+
+
+def _core_path(assets: Path) -> Path:
+    if (assets / _CORE).is_file():
+        return assets / _CORE
+    cache = Path.home() / ".cache" / "yumi-voice-stage" / _CORE
+    if cache.is_file() and hashlib.sha256(cache.read_bytes()).hexdigest() == _CORE_SHA256:
+        return cache
+    request = urllib.request.Request(
+        "https://cubism.live2d.com/sdk-web/core/05/" + _CORE,
+        headers={"User-Agent": f"Yumi-Studio/{__version__}"},
+    )
+    print("正在从 Live2D 官方获取 Cubism Core…")
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            data = response.read(2**20)
+        if hashlib.sha256(data).hexdigest() != _CORE_SHA256:
+            raise OSError("官方文件校验失败")
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=cache.parent, delete=False) as file:
+            tmp = Path(file.name)
+            file.write(data)
+        try:
+            os.replace(tmp, cache)
+        finally:
+            tmp.unlink(missing_ok=True)
+    except OSError as exc:
+        raise OSError(f"无法准备 Cubism Core，请检查网络或将官方文件放到 {cache}。{exc}") from exc
+    return cache
+
+
+def create_app(assets: Path | None = None, *, web_dir: Path | None = None) -> web.Application:
     """Serve only runtime files, never the whole user-supplied directory."""
     site = web_dir or Path(__file__).with_name("web")
+    assets = assets or site
     if not (site / "index.html").is_file():
         raise FileNotFoundError(
             "缺少舞台页面。请运行 npm run build:python 后重新安装，或指定 --web-dir"
@@ -272,17 +311,16 @@ def create_app(assets: Path, *, web_dir: Path | None = None) -> web.Application:
     for name in ("index.html", "faces.svg", "yumi.svg", "pcm-processor.js"):
         app.router.add_get("/" + name, _file(site / name))
     app.router.add_static("/assets", site / "assets")
-    core = "live2dcubismcore.min.js"
-    app.router.add_get("/" + core, _file(assets / core))
     for name in _MODEL_FILES:
         path = "models/yumi/" + name
         app.router.add_get("/" + path, _file(assets / path))
     actions = "models/yumi/yumi.actions.json"
     if (assets / actions).is_file():
         app.router.add_get("/" + actions, _file(assets / actions))
+    app.router.add_get("/" + _CORE, _file(_core_path(assets)))
     return app
 
 
-def serve(assets: Path, *, port: int | None = None, web_dir: Path | None = None) -> None:
+def serve(assets: Path | None = None, *, port: int | None = None, web_dir: Path | None = None) -> None:
     """Run the stage on loopback until interrupted."""
     web.run_app(create_app(assets, web_dir=web_dir), host="127.0.0.1", port=resolve_port(port))

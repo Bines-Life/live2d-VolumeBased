@@ -24,15 +24,14 @@
 
 ## 安装 Python 包
 
-需要 Python 3.11 或以上。发行包名是 `yumi-voice-stage`，导入名是 `yumi_voice_stage`。安装包含前端的 wheel 后，启动舞台无需 Node.js。
+需要 Python 3.11 或以上。发行包名是 `yumi-voice-stage`，导入名是 `yumi_voice_stage`。安装包含前端的 wheel 后，启动舞台无需 Node.js。从 [GitHub Releases](https://github.com/Bines-Life/live2d-VolumeBased/releases/latest) 下载 wheel，在下载目录运行以下命令。请把示例文件名中的版本号换成下载的版本。
 
 ```sh
-python -m pip install ./python-dist/yumi_voice_stage-0.1.0-py3-none-any.whl
-yumi --help
-python -m yumi_voice_stage --version
+python -m pip install ./yumi_voice_stage-0.1.0-py3-none-any.whl
+yumi serve
 ```
 
-从 Git 源码安装时，在项目根目录运行以下命令。只用动作计算或连接已有舞台时，可以跳过两条 npm 命令。构建页面需要 Node.js 22.12 或以上，无需模型和 Core。
+从 Git 源码安装时，在项目根目录运行以下命令。只用动作计算或连接已有舞台时，可以跳过两条 npm 命令。构建页面需要 Node.js 22.12 或以上，模型已随仓库提供，构建时无需 Core。
 
 ```sh
 npm ci
@@ -59,29 +58,13 @@ for samples in ([0.0, 0.0], [0.2, -0.2], [0.0, 0.0]):
 
 ## 本机启动
 
-使用支持 WebGL 的浏览器和你有权使用的 Yumi 模型。请先阅读 [Live2D Cubism SDK for Web 的使用条款](https://www.live2d.com/zh-CHS/sdk/download/web/)。模型、预设、动作与 Cubism Core 不随包分发。将以下文件放到同一个资源目录，保留下列相对路径。
+仓库和 Python 安装包已包含 Yumi 模型、4096 贴图、17 个造型与表情预设、2 段动作。无需下载原始压缩包或安装 7-Zip。请使用支持 WebGL 的浏览器，并阅读 [Live2D Cubism SDK for Web 的使用条款](https://www.live2d.com/zh-CHS/sdk/download/web/)。
 
-```text
-public/
-├── live2dcubismcore.min.js
-└── models/yumi/
-    ├── yumi.model3.json
-    ├── yumi.moc3
-    ├── yumi.physics3.json
-    ├── yumi.cdi3.json
-    ├── yumi.actions.json        # 本地生成，使用原生表情、造型和动作时需要
-    └── yumi.8192/texture_00.png
-```
-
-已有上述目录时，直接指定路径。默认读取当前目录的 `public/`，也可以设置 `YUMI_ASSETS_DIR`。
-
-```sh
-yumi serve --assets ./public
-```
+首次运行 `yumi serve` 时，程序从 Live2D 官网获取 Cubism Core，校验 SHA-256 后保存到 `~/.cache/yumi-voice-stage/live2dcubismcore.min.js`。后续启动可离线运行。离线安装也可以先把相同版本的官方文件放到缓存位置。若有自备资源，可用 `yumi serve --assets ./public` 或环境变量 `YUMI_ASSETS_DIR` 指定包含 `models/yumi/` 的目录，目录下的 `live2dcubismcore.min.js` 优先使用。
 
 打开 [本机舞台](http://127.0.0.1:5173/)。服务仅监听本机。修改端口可在各子命令后加 `--port 4173`，或统一设置 `YUMI_PORT`。所有 `yumi` 命令也可用 `python -m yumi_voice_stage` 运行。
 
-**从原始资源准备目录**。在源码仓库执行过 `npm ci` 后，把 `yumi.rar` 或解压出的 `yumi/` 放在根目录，运行 `npm run prepare:assets`。脚本用 7-Zip 解压压缩包，将 8192 贴图缩至 4096，把原始 `*.exp3.json` 和 `*.motion3.json` 汇总到 `yumi.actions.json`，不修改原文件，也不复制 VTube Studio 私人配置。如果本地没有 Core，脚本会从 Live2D 官方托管地址获取并校验文件。离线使用时可以预先放好 `public/live2dcubismcore.min.js`。
+**可选，重新导入原始模型**。在源码仓库执行过 `npm ci` 后，把 `yumi.rar` 或解压出的 `yumi/` 放在根目录，运行 `npm run import:assets`。脚本用 7-Zip 解压压缩包，将 8192 贴图缩至 4096，把原始 `*.exp3.json` 和 `*.motion3.json` 汇总到 `yumi.actions.json`，不修改原文件，也不复制 VTube Studio 私人配置。如果本地没有 Core，脚本会从 Live2D 官方托管地址获取并校验文件。离线使用时可以预先放好 `public/live2dcubismcore.min.js`。
 
 点 **试听示例** 即可用六秒合成测试音观察口型。把自己的语音文件拖进页面可以替换示例。再点 **麦克风** 或 **系统声音** 观察倾听动作。共享时需要勾选共享音频，可用的音源取决于浏览器与操作系统。使用耳机能减少 AI 自己的语音被麦克风拾取。
 
@@ -237,7 +220,7 @@ uv build --out-dir python-dist
 
 `npm run build:python` 编译浏览器页面到 `src/yumi_voice_stage/web/`，只复制指定的公共文件。改动前端后重新运行这一步，再构建 wheel 与源码包。Python 产物放在 `python-dist/`，避免被 Vite 清空。Python 测试使用临时目录和本机端口，不需要真实模型。
 
-开发前端时仍可使用原有的 Vite 服务。以下命令需要本机模型和 Core，启动前请关闭占用相同端口的服务。
+开发前端时仍可使用原有的 Vite 服务。首次运行会自动下载并校验 Core，启动前请关闭占用相同端口的服务。
 
 ```sh
 npm run dev
@@ -248,3 +231,7 @@ npm run preview
 ```
 
 端到端测试使用合成音轨和真实 Yumi 模型，不调用真实麦克风或屏幕共享。预览服务使用端口 4173，可设置环境变量 `YUMI_PORT=4173` 供示例连接。Python 舞台和 Vite 开发、预览服务提供相同的 AI 接口。可用 `yumi serve --web-dir dist --assets public` 载入已有的 Vite 构建。单独托管 `dist/` 只能使用页面的本地功能。
+
+## 发布
+
+首次发布由主分支 CI 完成。后续发版前同步提高 `package.json` 的 `version` 和 `src/yumi_voice_stage/__init__.py` 的 `__version__`，采用三段数字版本号。推送或合并到 `main` 后，测试和打包全部通过时，工作流会为该提交创建 `v<版本号>` 标签和 GitHub Release，附上 wheel 与源码包。已有标签会跳过，普通提交、PR 和手动运行 CI 不会重复发布。

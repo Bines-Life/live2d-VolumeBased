@@ -106,7 +106,7 @@ export function inspector(stage: Stage, apply: (command: ControlCommand) => void
       updates.push(s => pressed(choice, !!s.expressions[name]))
     }
     if (!list.childElementCount) {
-      list.append(node('p', '未找到预设。用原始模型运行 npm run prepare:assets 后重新加载。'))
+      list.append(node('p', '未找到预设。用原始模型运行 npm run import:assets 后重新加载。'))
     }
   }
 

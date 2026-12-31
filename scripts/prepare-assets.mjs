@@ -34,8 +34,7 @@ function extractModel() {
   if (!existing) throw new Error('自动解压失败。请用 7-Zip 将 yumi.rar 解压至项目根目录的 yumi 文件夹。')
 }
 
-// These files are not listed in the original model3. Keep the local action
-// catalog beside the model, outside the source tree and Python distribution.
+// The original model3 does not list the supplied expressions and motions.
 function prepareActions() {
   const expressions = []
   const motions = []
@@ -85,6 +84,10 @@ async function prepareCore() {
   }
 }
 
-await prepareModel()
-prepareActions()
+if (process.argv.includes('--import') || ![...required, 'yumi.actions.json'].every(
+  name => existsSync(join(output, name)),
+)) {
+  await prepareModel()
+  prepareActions()
+}
 await prepareCore()
