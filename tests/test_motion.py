@@ -19,6 +19,7 @@ def test_rms_and_envelope():
     peak = smooth_level(0, -8, 44)
     assert peak == pytest.approx(1 - math.exp(-2))
     assert smooth_level(peak, -100, 120) == pytest.approx(peak / math.e)
+    assert smooth_level(peak, -100, 120, speech=True) < peak / 10
     assert smooth_level(peak, -100, 1000) == 0
 
 
@@ -49,8 +50,7 @@ def test_frame_rate_and_blink():
     assert all(map(math.isfinite, frame.values()))
 
 
-def test_motion_matches_browser():
-    """Compare the two implementations through several expression changes and blinks."""
+def _browser_frames(script: str):
     root = Path(__file__).resolve().parents[1]
     node = shutil.which("node")
     if not node or not (root / "src/motion.ts").is_file():
@@ -58,7 +58,16 @@ def test_motion_matches_browser():
     version = subprocess.check_output([node, "-v"], text=True).strip()
     if tuple(map(int, version[1:].split(".")[:2])) < (22, 12):
         pytest.skip("Requires Node.js >=22.12")
+    output = subprocess.check_output(
+        [node, "--experimental-strip-types", "--input-type=module", "-e", script],
+        cwd=root,
+        text=True,
+    )
+    return map(json.loads, output.splitlines())
 
+
+def test_motion_matches_browser():
+    """Compare the two implementations through several expression changes and blinks."""
     script = """
         import { MotionDriver } from './src/motion.ts'
         import { smoothLevel, rmsDb } from './src/envelope.ts'
@@ -73,15 +82,36 @@ def test_motion_matches_browser():
             console.log(JSON.stringify([samples, args, driver.update(...args)]))
         }
     """
-    output = subprocess.check_output(
-        [node, "--experimental-strip-types", "--input-type=module", "-e", script],
-        cwd=root,
-        text=True,
-    )
     actor = MotionDriver()
     level = 0.0
-    for row in output.splitlines():
-        samples, args, params = json.loads(row)
+    for samples, args, params in _browser_frames(script):
         level = smooth_level(level, rms_db(samples), 20)
         assert level == pytest.approx(args[1], abs=1e-10)
         assert actor.update(*args) == pytest.approx(params, abs=1e-10)
+
+
+def test_interrupted_conversation_matches_browser():
+    """Run through idle, a listener's interruption and sustained expressions with uneven frames."""
+    script = """
+        import { MotionDriver } from './src/motion.ts'
+        import { smoothLevel } from './src/envelope.ts'
+        const actor = new MotionDriver()
+        const settings = { gain: 0, smoothing: 120, threshold: -50 }
+        let level = 0
+        for (let i = 0; i < 1300; i++) {
+            const ms = [8, 17, 9, 33, 20, 16][i % 6]
+            const n = i % 470
+            const listen = n >= 140 && n < 225 || n >= 410 && n < 465 ? 0.75 : 0
+            const db = n >= 264 && n < 423 && n % 37 < 20 ? -14 - n % 21 : -100
+            level = smoothLevel(level, db, ms, settings, true)
+            const emotion = ['neutral', 'happy', 'sad', 'surprised'][Math.floor(i / 111) % 4]
+            const params = actor.update(ms / 1000, level, emotion, 1.6, listen)
+            console.log(JSON.stringify([ms, db, level, emotion, listen, params]))
+        }
+    """
+    actor = MotionDriver()
+    level = 0.0
+    for ms, db, expected, emotion, listen, params in _browser_frames(script):
+        level = smooth_level(level, db, ms, speech=True)
+        assert level == pytest.approx(expected, abs=1e-10)
+        assert actor.update(ms / 1000, level, emotion, 1.6, listen) == pytest.approx(params, abs=1e-10)
