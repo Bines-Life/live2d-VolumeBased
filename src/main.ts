@@ -3,6 +3,7 @@ import { demoSamples } from './audio'
 import { connectBridge, type AudioMessage, type BridgeConnection, type BridgeState, type DriveCommand } from './bridge'
 import { Channel } from './channel'
 import type { Emotion } from './motion'
+import { conversationPreview } from './preview'
 import { button, configureStage, el, input, playerView, slider, updateMeter } from './view'
 import type { createStage } from './stage'
 
@@ -24,9 +25,17 @@ function notify(error: unknown) {
 listen.audio.onError = speak.audio.onError = notify
 
 const emotions = document.querySelectorAll<HTMLButtonElement>('[data-emotion]')
+const preview = button('preview')
+const endPreview = button('endPreview')
+let previewStart: number | undefined
+preview.onclick = () => {
+  previewStart = previewStart === undefined ? performance.now() : undefined
+  if (previewStart !== undefined) el('stage').scrollIntoView({ block: 'nearest' })
+}
+endPreview.onclick = () => { previewStart = undefined }
 function setEmotion(value: Emotion) {
+  previewStart = undefined
   emotion = value
-  emotions.forEach(item => item.setAttribute('aria-pressed', String(item.dataset.emotion === emotion)))
 }
 emotions.forEach(item => { item.onclick = () => setEmotion(item.dataset.emotion as Emotion) })
 
@@ -88,6 +97,7 @@ window.onkeydown = event => {
 }
 
 function receive(message: DriveCommand | AudioMessage) {
+  previewStart = undefined
   if ('channel' in message) {
     if (message.channel === 'pcm') {
       speak.select(true).pushPcm(message.pcm)
@@ -157,30 +167,45 @@ forward.onchange = async () => {
 
 let lastFrame = performance.now()
 let lastUi = 0
-const state = { listen: 0, speak: 0 }
+const state = { listen: 0, speak: 0, emotion: 'neutral' as Emotion, preview: false }
 Object.assign(window, {
-  yumi: { state: () => ({ ...state, emotion, ready: !!stage, ...stage?.pose }) },
+  yumi: { state: () => ({ ...state, ready: !!stage, ...stage?.pose }) },
 })
 function render(now: number) {
   const incoming = listen.sample()
   const outgoing = speak.sample()
-  state.listen = incoming.level
-  state.speak = outgoing.level
-  stage?.draw(Math.min(100, Math.max(1, now - lastFrame)), state.listen, state.speak, emotion, intensity)
+  // Keep preview levels out of the real channels, including the PCM input sink.
+  const busy = incoming.direct || outgoing.direct || incoming.status === 'playing' ||
+    outgoing.status === 'playing' || incoming.status === 'loading' || outgoing.status === 'loading'
+  const cue = previewStart === undefined || busy ? undefined : conversationPreview((now - previewStart) / 1000)
+  if (!cue) previewStart = undefined
+  state.preview = !!cue
+  state.listen = cue?.listen ?? incoming.level
+  state.speak = cue?.speak ?? outgoing.level
+  const current = cue?.emotion ?? emotion
+  if (state.emotion !== current) {
+    state.emotion = current
+    emotions.forEach(item => item.setAttribute('aria-pressed', String(item.dataset.emotion === current)))
+  }
+  stage?.draw(Math.min(100, Math.max(1, now - lastFrame)), state.listen, state.speak, current, intensity)
   lastFrame = now
   if (now - lastUi > 40) {
     lastUi = now
+    preview.disabled = !stage || busy
+    preview.title = busy ? '请先暂停播放或停止输入' : cue ? '停止预览' : '静音演示一轮对话'
+    preview.setAttribute('aria-pressed', String(state.preview))
+    endPreview.hidden = !cue
     forward.checked = listen.audio.inputSinkEnabled
     const live = incoming.kind === 'mic' || incoming.kind === 'share'
     const hearing = incoming.status === 'playing' || incoming.direct
     const talking = outgoing.status === 'playing' || outgoing.direct
     const label = talking ? (hearing ? '边听边说' : '说话中') : hearing ? '倾听中' : '待机中'
-    const status = forward.checked && live && hearing ? label + ' · 转发中' : label
+    const status = cue ? '预览 · ' + cue.label : forward.checked && live && hearing ? label + ' · 转发中' : label
     if (el('status').textContent !== status) el('status').textContent = status
     for (const name of ['mic', 'share']) button(name).setAttribute('aria-pressed', String(incoming.kind === name))
     button('inputStop').disabled = !hearing && incoming.status !== 'loading'
-    updateMeter('meter', 'decibels', incoming)
-    updateMeter('outputMeter', 'outputDb', outgoing)
+    updateMeter('meter', 'decibels', cue ? { ...incoming, direct: true, level: cue.listen } : incoming)
+    updateMeter('outputMeter', 'outputDb', cue ? { ...outgoing, direct: true, level: cue.speak } : outgoing)
     let track = '示例音频'
     if (outgoing.direct) track = 'AI 音量指令'
     if (outgoing.kind === 'pcm' && talking) track = 'AI 流式语音'

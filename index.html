@@ -29,7 +29,10 @@
         </div>
         <canvas id="avatar" aria-label="Yumi，拖动可调整位置"></canvas>
         <div id="loading" role="status">正在加载 Yumi…</div>
-        <div class="badge"><span class="dot"></span>Yumi<span class="separator"></span><span id="status">待机中</span></div>
+        <div class="badge">
+          <span class="dot"></span>Yumi<span class="separator"></span><span id="status">待机中</span>
+          <button id="endPreview" hidden aria-label="结束动作预览" title="结束动作预览"><i data-icon="X"></i></button>
+        </div>
         <div class="tools">
           <button class="glass icon" id="background" title="切换背景" aria-label="切换背景" popovertarget="colors"><i data-icon="Palette"></i></button>
           <div id="colors" popover>
@@ -112,7 +115,13 @@
       </section>
 
       <section>
-        <h2><i data-icon="Smile"></i>角色情绪</h2>
+        <div class="row">
+          <h2><i data-icon="Smile"></i>角色情绪</h2>
+          <button id="preview" aria-pressed="false" disabled title="静音演示一轮对话">
+            <span><i data-icon="Play"></i>动作预览</span>
+            <span><i data-icon="Square"></i>停止预览</span>
+          </button>
+        </div>
         <div class="emotions" role="group" aria-label="表情">
           <button data-emotion="neutral" aria-pressed="true"><img src="/faces.svg#neutral" alt=""/>自然</button>
           <button data-emotion="happy" aria-pressed="false"><img src="/faces.svg#happy" alt=""/>开心</button>
@@ -139,9 +148,10 @@
   <dialog id="instructions">
     <div class="row"><h2><i data-icon="CircleHelp"></i>使用说明</h2><button class="icon close" aria-label="关闭"><i data-icon="X"></i></button></div>
     <h3>先试一下</h3>
+    <p>点击「动作预览」可静音观看 12 秒对话。切换情绪、播放音频或收到 AI 指令时，预览会自动结束。</p>
     <p>点击「试听示例」，或把 AI 的语音文件拖进窗口，观察口型。开启麦克风或系统声音后，Yumi 会对听到的声音点头和抬眼，两路可同时运行。共享时请勾选「共享音频」。</p>
     <h3>调整动作</h3>
-    <p>说话时嘴张不开就提高输入增益，环境声也会触发就提高静音门限。平滑时间越长，闭嘴越慢。动作幅度只调整头部和身体动作。</p>
+    <p>说话时嘴张不开就提高输入增益，环境声也会触发就提高静音门限。平滑时间越长，闭嘴越慢。动作幅度调到 0 仍保留口型、表情、眨眼和呼吸。</p>
     <h3>声音与隐私</h3>
     <p>麦克风和共享声音默认只在浏览器分析，不会返听。点击「停止输入」释放设备。播放器音量不影响口型。可通过「AI 接入」开启本机通信。</p>
     <h3>调整画面</h3>

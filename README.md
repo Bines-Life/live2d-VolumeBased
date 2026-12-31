@@ -6,7 +6,21 @@
 | --- | --- | --- |
 | 听 | 麦克风、共享的标签页或系统声音、语音助手已有的输入音频 | 抬眼、侧头、点头、轻微前倾，保持闭嘴 |
 | 说 | TTS 文件、实时 PCM、手动导入的音频 | 播放声音，跟随音量张嘴、抬眉、带动头和身体 |
-| 静音 | 没有信号或低于门限 | 回到待机，保留眨眼、呼吸和模型物理效果 |
+| 静音 | 没有信号或低于门限 | 听完一句后短暂移开视线，再回到待机，保留眨眼、呼吸和模型物理效果 |
+
+## 先看一轮对话
+
+在舞台右侧的 **角色情绪** 旁点 **动作预览**。12 秒的静音演示只向动画传入两路模拟音量和情绪，不申请录音权限，也不会向 AI 转发数据。再次点击、切换表情、启动音源或收到 AI 指令都会结束预览。正常播完会恢复原先选中的情绪。
+
+这版参考了 Neuro-sama 公开动图中几个可见的动作细节。下面的时序和触发条件是为 Yumi 设计的，没有使用对方的模型、动作文件或内部控制代码。
+
+| 观察片段 | 画面细节 | Yumi 的处理 |
+| --- | --- | --- |
+| [倾听时点头](https://tenor.com/view/neuro-sama-ai-vtuber-understood-acceptable-gif-17820340147042689262) | 低头时眼睑跟着收窄，抬头时重新睁开 | 听到持续人声后先抬眼，再侧头、点头和前倾。突然接话时允许点头收完 |
+| [停顿与眨眼](https://tenor.com/view/neuro-sama-ai-vtuber-think-blink-gif-332048164178219998) | 目光会停住，再换方向 | 句尾短暂看向侧下方。开口时视线先回到观众，头部和肩膀依次跟上 |
+| [转头和表情变化](https://tenor.com/view/neuro-sama-ai-ai-vtuber-vtuber-anime-gif-17187356427997089875) | 转头、换表情和发梢摆动有时间差 | 音量突然上升时才强调重音，持续长音只触发一次。开心时短暂笑眯眼，惊讶时后仰，难过时垂眼 |
+
+小模型只需提供声音或音量。`emotion` 可以省略，连续发送同一情绪会维持表情。浏览器版和 Python 版共用 `src/yumi_voice_stage/poses.json`，其中 `hold` 是最短保持秒数，`lookX` 和 `lookY` 控制视线，`turn`、`pitch`、`tilt` 控制转头、俯仰和侧倾。新一轮对话可以随时打断姿势。
 
 ## 安装 Python 包
 
@@ -36,12 +50,12 @@ from yumi_voice_stage import MotionDriver, rms_db, smooth_level
 actor = MotionDriver()
 level = 0.0
 for samples in ([0.0, 0.0], [0.2, -0.2], [0.0, 0.0]):
-    level = smooth_level(level, rms_db(samples), elapsed_ms=20)
+    level = smooth_level(level, rms_db(samples), elapsed_ms=20, speech=True)
     params = actor.update(0.020, volume=level, emotion="happy", listen=0.3)
     print(params["ParamMouthOpenY"], params["ParamAngleY"])
 ```
 
-`rms_db` 接收归一化浮点样本。两路音频分别保留上一次的 `level`，平滑时间用毫秒。每个角色复用一个 `MotionDriver`，`update` 的第一项是本帧经过的秒数。只听时传 `volume=0`。返回值可在模型物理计算前写入渲染器。
+`rms_db` 接收归一化浮点样本。两路音频分别保留上一次的 `level`，平滑时间用毫秒。听到的声音使用默认包络，自己的语音用 `speech=True`，让口型在音节之间更快闭合。已算好音量时可以直接传给 `update`。每个角色复用一个 `MotionDriver`，`update` 的第一项是本帧经过的秒数。只听时传 `volume=0`。返回值可在模型物理计算前写入渲染器。
 
 ## 本机启动
 
@@ -147,7 +161,7 @@ with audio_socket() as audio:
 
 两路分别计算 RMS 和 dBFS，使用独立的包络、共享的灵敏度设置。说话时张嘴太小可提高输入增益，环境噪声触发动作时可提高静音门限。平滑时间越长，声音消失后回落越慢。动作幅度调到 0 仍保留口型。播放器静音或调低音量不影响口型。
 
-Yumi 的默认 LipSync 组为空。这里直接写入 `ParamMouthOpenY`、`ParamJawOpen` 等参数，在模型物理计算前更新头身姿态。口型按音量开合，不区分具体音素。可在浏览器控制台用 `window.yumi.state()` 查看两路强度及实际模型参数。
+Yumi 的默认 LipSync 组为空。这里直接写入 `ParamMouthOpenY`、`ParamJawOpen` 等参数，在模型物理计算前更新头身姿态。口型按音量开合，不区分具体音素。动作驱动以 120 Hz 更新，浏览器按模型指定的 60 Hz 计算物理，在显示帧之间插值。可在浏览器控制台用 `window.yumi.state()` 查看两路强度、是否正在预览、视线、眼睑开度、头身角度和实际前倾值。
 
 ## 开发与打包
 

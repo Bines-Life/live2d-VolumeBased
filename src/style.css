@@ -129,6 +129,8 @@ main {
 .dot { width: 8px; height: 8px; background: #28bd93; border-radius: 50%; box-shadow: 0 0 0 3px #28bd931c; }
 .separator { height: 14px; border-left: 1px solid #d8d9e6; }
 #status { font-size: 12px; font-weight: 500; color: #63657f; }
+#endPreview { width: 26px; height: 26px; margin: 0 -9px 0 -5px; color: var(--accent); }
+#endPreview svg { width: 15px; height: 15px; }
 #colors { inset: auto; border-radius: 14px; padding: 10px; border: 1px solid var(--border); box-shadow: 0 5px 24px #32336125; }
 #colors:popover-open { display: flex; gap: 8px; }
 #colors button { width: 28px; height: 28px; border: 1px solid #0001; border-radius: 50%; }
@@ -190,6 +192,11 @@ aside button[aria-pressed=true] { border-color: #927dfd; background: #f3f0ff; co
 .adjust { flex-grow: 2; gap: clamp(12px, 2vh, 24px); }
 #reset { color: var(--muted); font-size: 13px; gap: 6px; font-weight: 500; }
 #reset svg { width: 15px; height: 15px; }
+#preview { color: var(--accent); font-size: 13px; padding: 3px 5px; margin: -3px -5px; }
+#preview span { display: flex; align-items: center; gap: 5px; }
+#preview svg { width: 13px; height: 13px; fill: currentColor; }
+#preview[aria-pressed="false"] span:last-child,
+#preview[aria-pressed="true"] span:first-child { display: none; }
 .adjust label { flex-wrap: wrap; gap: 4px; justify-content: space-between; }
 .adjust output { color: var(--accent); font-size: 13px; font-weight: 700; }
 input[type=range] {

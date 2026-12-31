@@ -4,7 +4,8 @@ declare global {
   interface Window {
     yumi: { state(): {
       listen: number, speak: number, mouth: number, emotion: string,
-      headY: number, bodyY: number, ready: boolean
+      headY: number, headZ: number, bodyY: number, lean: number, gazeY: number,
+      ready: boolean, preview: boolean
     } }
   }
 }
@@ -52,10 +53,12 @@ test('listening does not open the mouth, simultaneous TTS does, and either side 
     })
     expect((await send('listen', 5200)).status()).toBe(202)
     await expect.poll(async () => (await state(page)).listen).toBeGreaterThan(0.65)
+    await expect.poll(async () => (await state(page)).lean).toBeGreaterThan(0.1)
     expect((await state(page)).mouth).toBe(0)
     await page.locator('#mute').click()
     expect((await send('speak', 15500)).status()).toBe(202)
     await expect.poll(async () => (await state(page)).mouth).toBeGreaterThan(0.9)
+    await expect.poll(async () => (await state(page)).lean).toBeLessThan(0.01)
     const frame = await state(page)
     expect(frame.mouth).toBeCloseTo(frame.speak)
     expect(frame.listen).toBeGreaterThan(0.6)
@@ -71,6 +74,33 @@ test('listening does not open the mouth, simultaneous TTS does, and either side 
     await page.locator('#stop').click()
     await expect(page.locator('#status')).toHaveText('待机中')
   })
+
+test('silent preview drives the model and yields to manual input, audio and AI', async ({ page, request }) => {
+  const preview = page.locator('#preview')
+  const sad = page.locator('[data-emotion=sad]')
+  await sad.click()
+  await preview.click()
+  await expect(page.locator('#status')).toHaveText('预览 · 倾听')
+  await page.waitForFunction(() => window.yumi.state().lean > 0.08)
+  expect((await state(page)).mouth).toBe(0)
+  await preview.click()
+  await expect(preview).toHaveAttribute('aria-pressed', 'false')
+  await expect(sad).toHaveAttribute('aria-pressed', 'true')
+  await preview.click()
+  await page.locator('[data-emotion=neutral]').click()
+  await expect.poll(async () => (await state(page)).preview).toBe(false)
+  await preview.click()
+  await page.locator('#demo').click()
+  await expect(preview).toBeDisabled()
+  expect((await state(page)).preview).toBe(false)
+  await page.locator('#stop').click()
+  await connect(page)
+  await preview.click()
+  await expect(preview).toHaveAttribute('aria-pressed', 'true')
+  expect((await request.post('/api/drive', { data: { emotion: 'surprised' } })).status()).toBe(202)
+  await expect(preview).toHaveAttribute('aria-pressed', 'false')
+  await expect(page.locator('[data-emotion=surprised]')).toHaveAttribute('aria-pressed', 'true')
+})
 
 test('small JSON commands reach Cubism and stale samples decay to silence', async ({ page, request }) => {
   await connect(page)
@@ -107,4 +137,8 @@ test('local files, demo and stage controls work with the real model', async ({ p
   await expect(page.locator('#gain')).toHaveValue('0')
   await page.setViewportSize({ width: 390, height: 844 })
   expect(await page.evaluate(() => document.body.scrollWidth)).toBe(390)
+  await page.locator('#preview').click()
+  await expect(page.locator('#stage')).toBeInViewport({ ratio: 0.95 })
+  await page.locator('#endPreview').click()
+  await expect(page.locator('#endPreview')).toBeHidden()
 })
