@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.local/
+coverage/
+test-results/
+playwright-report/
+*.log
+.env*
+
+# 用户的原始模型、解压结果与本机 Cubism Core 不随源码分发
+/*.rar
+/yumi/
+/public/models/
+/public/live2dcubismcore.min.js
