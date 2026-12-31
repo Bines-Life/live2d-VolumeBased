@@ -59,7 +59,7 @@ for samples in ([0.0, 0.0], [0.2, -0.2], [0.0, 0.0]):
 
 ## 本机启动
 
-使用支持 WebGL 的浏览器和你有权使用的 Yumi 模型。请先阅读 [Live2D Cubism SDK for Web 的使用条款](https://www.live2d.com/zh-CHS/sdk/download/web/)。模型与 Cubism Core 不随包分发。将这六个文件放到同一个资源目录，保留下列相对路径。
+使用支持 WebGL 的浏览器和你有权使用的 Yumi 模型。请先阅读 [Live2D Cubism SDK for Web 的使用条款](https://www.live2d.com/zh-CHS/sdk/download/web/)。模型、预设、动作与 Cubism Core 不随包分发。将以下文件放到同一个资源目录，保留下列相对路径。
 
 ```text
 public/
@@ -69,6 +69,7 @@ public/
     ├── yumi.moc3
     ├── yumi.physics3.json
     ├── yumi.cdi3.json
+    ├── yumi.actions.json        # 本地生成，使用原生表情、造型和动作时需要
     └── yumi.8192/texture_00.png
 ```
 
@@ -80,9 +81,64 @@ yumi serve --assets ./public
 
 打开 [本机舞台](http://127.0.0.1:5173/)。服务仅监听本机。修改端口可在各子命令后加 `--port 4173`，或统一设置 `YUMI_PORT`。所有 `yumi` 命令也可用 `python -m yumi_voice_stage` 运行。
 
-**从原始资源准备目录**。在源码仓库执行过 `npm ci` 后，把 `yumi.rar` 或解压出的 `yumi/` 放在根目录，运行 `npm run prepare:assets`。脚本用 7-Zip 解压压缩包，只复制上述模型文件，将 8192 贴图缩至 4096，不修改原文件。如果本地没有 Core，脚本会从 Live2D 官方托管地址获取并校验文件。离线使用时可以预先放好 `public/live2dcubismcore.min.js`。
+**从原始资源准备目录**。在源码仓库执行过 `npm ci` 后，把 `yumi.rar` 或解压出的 `yumi/` 放在根目录，运行 `npm run prepare:assets`。脚本用 7-Zip 解压压缩包，将 8192 贴图缩至 4096，把原始 `*.exp3.json` 和 `*.motion3.json` 汇总到 `yumi.actions.json`，不修改原文件，也不复制 VTube Studio 私人配置。如果本地没有 Core，脚本会从 Live2D 官方托管地址获取并校验文件。离线使用时可以预先放好 `public/live2dcubismcore.min.js`。
 
 点 **试听示例** 即可用六秒合成测试音观察口型。把自己的语音文件拖进页面可以替换示例。再点 **麦克风** 或 **系统声音** 观察倾听动作。共享时需要勾选共享音频，可用的音源取决于浏览器与操作系统。使用耳机能减少 AI 自己的语音被麦克风拾取。
+
+## 模型控制 API
+
+打开舞台右上角的 **模型控制**，在造型、变换、参数和部件四页实时调整角色。参数和部件支持搜索中文名、分组和 ID。用 **已接管** 查看手动控制项，点单项旁边的回转箭头交还控制。**API 指令** 可以复制当前设置的 JSON，也能直接编辑试用。导出的整套设置包含 `reset: true`，只想改一项时发送对应字段即可。
+
+页面内可直接调用 `window.yumi.model()`、`window.yumi.state()` 和 `window.yumi.control({...})`。要从 Python 或其他本机程序访问，请先点 **AI 接入 → 开启 AI 接收**。默认基址是 `http://127.0.0.1:5173`。
+
+| HTTP | Python | 用途 |
+| --- | --- | --- |
+| `GET /api/model` | `model()` | 查询真实模型的参数、部件、预设、动作和变换范围 |
+| `GET /api/state` | `state()` | 读取最近一帧的实际参数、部件透明度、变换、表情、动作进度与接管目标 |
+| `POST /api/control` | `control(**fields)` | 以 JSON 一次修改多个字段，整条通过校验才生效 |
+
+```python
+from yumi_voice_stage import control, model, state
+
+print(model()["parameters"]["ParamAngleX"])  # 中文名、分组、min、max、default、source
+control(
+    transform={"x": 0.12, "y": 0.04, "scale": 0.9, "rotation": 8},
+    expressions={"短发1": True, "星星眼": True, "漂浮小狗": True},
+    motion="wave",
+    emotion="happy",
+    transitionMs=350,
+)
+print(state()["overrides"])
+```
+
+在其他时间可以单独控制左眼、固定头部角度或隐藏帽子。下面每行都是一条独立指令。
+
+```python
+control(parameters={"ParamEyeOpenL": 0, "ParamAngleX": 12}, parts={"hat": 0})
+control(parameters={"ParamEyeOpenL": None}, transitionMs=160)  # 只恢复自动眨眼
+control(motion={"name": "tear", "speed": 1.2, "loop": True})
+control(motion=None, expressions=None)  # 停止动作并卸下所有预设
+control(reset=True, transitionMs=300)  # 恢复全部模型控制，保留音源
+```
+
+### 字段和优先级
+
+| 字段 | 取值与行为 |
+| --- | --- |
+| `transform` | `x`、`y` 为相对默认位置的舞台宽高比例，范围 −1 到 1，向右、向下为正。缩放 `scale` 取 0.1 到 4，默认 1。顺时针旋转 `rotation` 取 −360 到 360 度，不透明度 `opacity` 取 0 到 1。布尔值 `flipX`、`flipY` 控制镜像 |
+| `expressions` | 以预设名为键，传布尔值或 0 到 1 的强度。短发 1 和短发 2 自动切换，星星眼、爱心眼和蚊香眼互斥。不同组可以叠加 |
+| `motion` | 动作名，或带 `name`、`loop` 和 `speed` 的对象。默认播放一次，速度 0.1 到 4 倍。新动作替换上一段，传 `null` 停止。Yumi 的 `wave` 挥手 4.5 秒，`tear` 流泪 5 秒 |
+| `parameters` | 以参数 ID 为键，取值见 `model()["parameters"]`。可接管头身、眼眉、嘴型、脸颊、衣服、头发、手指等。手动值一直生效，单个值传 `null` 交还该项 |
+| `parts` | 以部件 ID 为键，0 隐藏，1 显示，中间值半透明。部件仍受父级和当前造型影响，单项传 `null` 恢复 |
+| `transitionMs` | 变换数值、预设、参数和部件的平滑过渡时间，0 到 10000 毫秒，省略时立即设置。镜像是开关，原生动作按曲线播放 |
+| `intensity`、`emotion`、`listen`、`volume` | 自动动作幅度取 0 到 2，其他三个字段沿用 `/api/drive`。只有显式传音量才会接管对应音源 |
+| `reset` | `true` 先恢复默认变换、动作幅度、自然表情并释放模型接管，再应用同一条指令中的其他字段。也可只给某一组传 `null`，例如 `{"parts":null}` |
+
+可用项目取决于本地资源。这套 Yumi 提供 131 个参数、62 个部件、17 个预设和 2 段动作。未准备动作目录时仍可控制变换、原始参数和部件。用 `model()["expressions"]` 和 `model()["motions"]` 查看实际可用项。
+
+模型按原生动作、自动听说和眨眼、造型预设、手动参数的顺序叠加。手动接管 `ParamMouthOpenY` 会覆盖音量口型。物理输入在模拟前应用，物理输出在模拟后应用。接管状态持续到主动释放、重置或刷新页面，断开连接后也能在面板恢复。停止 AI 音频用 `/api/drive` 的 `{"stop":true}`，重置模型用 `/api/control` 的 `{"reset":true}`。
+
+控制请求的 `Content-Type` 为 `application/json`，最大 32 KiB。HTTP 200 表示舞台已接受请求，渲染值在后续帧更新。未知字段、冲突预设或越界值返回 400，未开启接收返回 409，舞台 3 秒内未响应返回 504。命令行支持 `yumi model`、`yumi state`、`yumi control '{"motion":"wave"}'`、`yumi control -`（读取标准输入）和 `yumi reset`。完整示例见 [examples/model_controls.py](examples/model_controls.py)。
 
 ## 接到语音助手
 
