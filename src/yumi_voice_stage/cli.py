@@ -1,6 +1,7 @@
 """Command-line entry point for Yumi Studio."""
 
 import argparse
+import json
 import os
 import sys
 import wave
@@ -39,7 +40,12 @@ def build_parser() -> argparse.ArgumentParser:
     drive.add_argument("--volume", type=float)
     drive.add_argument("--listen", type=float)
     drive.add_argument("--emotion", choices=EMOTIONS)
-    commands.add_parser("stop", parents=[common], help="停止 AI 控制并恢复自然表情")
+    commands.add_parser("model", parents=[common], help="查询可用参数、部件、造型和动作")
+    commands.add_parser("state", parents=[common], help="读取当前舞台和模型状态")
+    control = commands.add_parser("control", parents=[common], help="批量控制模型")
+    control.add_argument("patch", help="JSON 对象，传入 - 从标准输入读取")
+    commands.add_parser("reset", parents=[common], help="释放所有模型控制，不中断音频")
+    commands.add_parser("stop", parents=[common], help="停止 AI 音频和音量指令，恢复自然情绪并保留造型")
     return parser
 
 
@@ -54,6 +60,16 @@ def main(argv: list[str] | None = None) -> int:
         client = YumiClient(port=args.port)
         if args.command == "demo":
             client.demo()
+        elif args.command in ("model", "state"):
+            data = client.model() if args.command == "model" else client.state()
+            print(json.dumps(data, ensure_ascii=False, indent=2))
+        elif args.command == "control":
+            fields_json = json.loads(sys.stdin.read() if args.patch == "-" else args.patch)
+            if not isinstance(fields_json, dict):
+                raise ValueError("请传入 JSON 对象")
+            client.control(**fields_json)
+        elif args.command == "reset":
+            client.control(reset=True)
         elif args.command == "stream":
             client.stream_wav(args.file)
         elif args.command in ("speak", "listen"):

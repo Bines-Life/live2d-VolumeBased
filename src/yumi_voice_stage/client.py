@@ -8,9 +8,17 @@ import math
 import time
 import wave
 from pathlib import Path
-from typing import TYPE_CHECKING, Unpack
+from typing import TYPE_CHECKING, Any, Unpack
 
-from .protocol import AUDIO_LIMIT, PCM_RATE, DriveCommand, check_drive, resolve_port
+from .protocol import (
+    AUDIO_LIMIT,
+    CONTROL_LIMIT,
+    PCM_RATE,
+    ControlCommand,
+    DriveCommand,
+    check_drive,
+    resolve_port,
+)
 
 if TYPE_CHECKING:
     from websockets.sync.client import ClientConnection
@@ -27,12 +35,15 @@ class YumiClient:
         self.port = resolve_port(port)
         self.timeout = timeout
 
-    def _post(self, endpoint: str, body: bytes, media_type: str) -> None:
+    def _request(
+        self, endpoint: str, body: bytes | None = None, media_type: str = "application/json",
+    ) -> dict[str, Any]:
         client = http.client.HTTPConnection("127.0.0.1", self.port, timeout=self.timeout)
         try:
-            client.request("POST", "/api/" + endpoint, body, {"Content-Type": media_type})
+            method = "GET" if body is None else "POST"
+            client.request(method, "/api/" + endpoint, body, {"Content-Type": media_type})
             response = client.getresponse()
-            if response.status != 202:
+            if response.status not in (200, 202):
                 detail = response.reason
                 try:
                     result = json.load(response)
@@ -41,6 +52,12 @@ class YumiClient:
                 except ValueError:
                     pass
                 raise YumiError(f"HTTP {response.status} {detail}")
+            result = json.load(response)
+            if not isinstance(result, dict):
+                raise YumiError("舞台返回了无效的数据")
+            return result
+        except ValueError as exc:
+            raise YumiError("舞台未返回 JSON，请检查服务版本") from exc
         except (OSError, http.client.HTTPException) as exc:
             raise YumiError(
                 f"无法连接本机舞台 127.0.0.1:{self.port}，请检查舞台是否已启动"
@@ -51,12 +68,29 @@ class YumiClient:
     def drive(self, **fields: Unpack[DriveCommand]) -> None:
         """Update only the specified levels, expression or stop flag."""
         check_drive(fields)
-        self._post("drive", json.dumps(fields).encode(), "application/json")
+        self._request("drive", json.dumps(fields).encode())
+
+    def model(self) -> dict[str, Any]:
+        """Read parameter ranges, part IDs, expressions and motions from the loaded model."""
+        return self._request("model")
+
+    def state(self) -> dict[str, Any]:
+        """Read actual rendered parameters, camera transform and manual overrides."""
+        return self._request("state")
+
+    def control(self, /, **fields: Unpack[ControlCommand]) -> None:
+        """Patch the live model. Pass None to release individual values or whole groups."""
+        if not fields:
+            raise ValueError("请发送非空控制对象")
+        body = json.dumps(fields, ensure_ascii=False, allow_nan=False).encode()
+        if len(body) > CONTROL_LIMIT:
+            raise ValueError("控制对象不能超过 32 KiB")
+        self._request("control", body)
 
     def _audio(self, channel: str, audio_bytes: bytes) -> None:
         if not isinstance(audio_bytes, bytes) or not 0 < len(audio_bytes) <= AUDIO_LIMIT:
             raise ValueError("请传入非空的完整音频文件字节，最大 16 MiB")
-        self._post(channel, audio_bytes, "application/octet-stream")
+        self._request(channel, audio_bytes, "application/octet-stream")
 
     def listen(self, audio_bytes: bytes) -> None:
         """Analyze an input clip without playing it aloud."""
@@ -127,6 +161,18 @@ class YumiClient:
 
 def drive(**fields: Unpack[DriveCommand]) -> None:
     YumiClient().drive(**fields)
+
+
+def model() -> dict[str, Any]:
+    return YumiClient().model()
+
+
+def state() -> dict[str, Any]:
+    return YumiClient().state()
+
+
+def control(**fields: Unpack[ControlCommand]) -> None:
+    YumiClient().control(**fields)
 
 
 def listen(audio_bytes: bytes) -> None:

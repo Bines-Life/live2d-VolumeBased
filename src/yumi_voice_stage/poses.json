@@ -1,0 +1,23 @@
+{
+  "idle": [
+    { "hold": 2.45, "lookX": 0, "lookY": 0, "turn": 0, "pitch": 0, "tilt": 0 },
+    { "hold": 0.95, "lookX": 0.44, "lookY": 0.13, "turn": 8, "pitch": 3, "tilt": -4 },
+    { "hold": 2.7, "lookX": 0, "lookY": 0, "turn": 3, "pitch": 0, "tilt": 2 },
+    { "hold": 1.15, "lookX": -0.35, "lookY": -0.24, "turn": -7, "pitch": -4, "tilt": 5 },
+    { "hold": 3.3, "lookX": 0, "lookY": 0, "turn": -2, "pitch": 1, "tilt": -1 }
+  ],
+  "listen": [
+    { "hold": 2.15, "lookX": 0.34, "lookY": 0.2, "turn": 13, "pitch": 2, "tilt": 14 },
+    { "hold": 2.55, "lookX": 0.13, "lookY": 0.08, "turn": 5, "pitch": -1, "tilt": 3 },
+    { "hold": 3.1, "lookX": 0.24, "lookY": 0.14, "turn": 10, "pitch": 1, "tilt": -8 }
+  ],
+  "think": [
+    { "hold": 1.15, "lookX": -0.55, "lookY": -0.36, "turn": -9, "pitch": -6, "tilt": 6 }
+  ],
+  "speak": [
+    { "hold": 1.45, "lookX": 0, "lookY": 0.04, "turn": -6, "pitch": 1, "tilt": -8 },
+    { "hold": 1.9, "lookX": 0.18, "lookY": 0.09, "turn": 14, "pitch": 3, "tilt": 11 },
+    { "hold": 1.2, "lookX": 0, "lookY": 0, "turn": 3, "pitch": -1, "tilt": 2 },
+    { "hold": 1.65, "lookX": -0.22, "lookY": 0.11, "turn": -16, "pitch": 2, "tilt": 9 }
+  ]
+}

@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, statSync, copyFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, statSync, copyFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import sharp from 'sharp'
 
@@ -13,16 +13,43 @@ const coreUrl = 'https://cubism.live2d.com/sdk-web/core/05/live2dcubismcore.min.
 const expectedHash = '25ae938cb4fe282ce189b357bcc97e603d1e1f7ec78bf04150d401c23cdc792f'
 
 function extractModel() {
-  if (existsSync('yumi')) return
-  if (!existsSync('yumi.rar')) throw new Error('请将 yumi.rar 或解压出的 yumi 目录放到项目根目录。')
+  const existing = existsSync('yumi')
+  if (!existsSync('yumi.rar')) {
+    if (existing) return
+    throw new Error('请将 yumi.rar 或解压出的 yumi 目录放到项目根目录。')
+  }
+  if (existing) {
+    const files = readdirSync('yumi')
+    if (required.every(name => existsSync(join('yumi', name))) &&
+        files.some(f => f.endsWith('.motion3.json')) && files.some(f => f.endsWith('.exp3.json'))) return
+  }
   const programs = ['7z', '7zz', join(process.env.ProgramFiles ?? '', '7-Zip', '7z.exe')]
   for (const program of programs) {
-    const result = spawnSync(program, ['x', 'yumi.rar', '-aos', ...required.map(name => join('yumi', name))],
+    const files = [...required, '*.exp3.json', '*.motion3.json']
+    const result = spawnSync(program, ['x', 'yumi.rar', '-aos', ...files.map(name => join('yumi', name))],
       { stdio: 'inherit' })
     if (result.status === 0) return
     if (!result.error) break
   }
-  throw new Error('自动解压失败。请用 7-Zip 将 yumi.rar 解压至项目根目录的 yumi 文件夹。')
+  if (!existing) throw new Error('自动解压失败。请用 7-Zip 将 yumi.rar 解压至项目根目录的 yumi 文件夹。')
+}
+
+// These files are not listed in the original model3. Keep the local action
+// catalog beside the model, outside the source tree and Python distribution.
+function prepareActions() {
+  const expressions = []
+  const motions = []
+  for (const name of readdirSync('yumi').sort()) {
+    const action = /^(.+)\.(exp3|motion3)\.json$/.exec(name)
+    if (!action) continue
+    const data = JSON.parse(readFileSync(join('yumi', name), 'utf8').replace(/^\uFEFF/, ''))
+    if (action[2] === 'exp3') expressions.push({ name: action[1], parameters: data.Parameters })
+    else motions.push({ name: action[1], data })
+  }
+  const path = join(output, 'yumi.actions.json')
+  const contents = JSON.stringify({ expressions, motions })
+  if (!existsSync(path) || readFileSync(path, 'utf8') !== contents) writeFileSync(path, contents)
+  console.log(`已准备 ${expressions.length} 个表情和造型、${motions.length} 段动作`)
 }
 
 async function prepareModel() {
@@ -59,4 +86,5 @@ async function prepareCore() {
 }
 
 await prepareModel()
+prepareActions()
 await prepareCore()

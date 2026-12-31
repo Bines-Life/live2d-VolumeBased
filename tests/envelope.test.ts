@@ -28,6 +28,15 @@ describe('RMS and loudness envelope', () => {
     expect(smoothLevel(peak, -100, 1000, defaults)).toBe(0)
   })
 
+  it('articulates quiet syllables while preserving strong vowels and the listening envelope', () => {
+    expect(smoothLevel(0, -20, 1000, defaults, true)).toBeCloseTo(0.75)
+    const soft = smoothLevel(0, -30, 1000, defaults, true)
+    expect(soft).toBeGreaterThan(0)
+    expect(soft).toBeLessThan(smoothLevel(0, -30, 1000, defaults))
+    expect(smoothLevel(1, -100, 120, defaults, true)).toBeLessThan(0.1)
+    expect(smoothLevel(1, -100, 120, defaults)).toBeCloseTo(1 / Math.E)
+  })
+
   it('gives the same response over equal time intervals regardless of drawing rate', () => {
     for (const [db, initial] of [[-15, 0], [-100, 1]]) {
       const whole = smoothLevel(initial, db, 100, defaults)

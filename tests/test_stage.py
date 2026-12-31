@@ -3,6 +3,7 @@ import http.client
 import json
 import threading
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -83,6 +84,46 @@ def test_files_and_origin_policy(stage):
         assert error.value.response.status_code == 403
     with pytest.raises(YumiError, match="409"):
         drive(volume=0.5)
+
+
+def test_model_rpc_and_control_api(stage):
+    client = YumiClient(port=stage)
+    assert request(stage, "/api/state")[0] == 409
+    assert request(stage, "/api/model", Origin="https://example.org")[0] == 403
+    assert request(stage, "/api/control")[0] == 405
+    with receiver(stage) as browser, ThreadPoolExecutor(max_workers=3) as pool:
+        headers = {"Content-Type": "application/json"}
+        assert request(stage, "/api/control", "x" * 32769, **headers)[0] == 413
+        for bad in ["{}", "[]", '{"speed":Infinity}', "null"]:
+            assert request(stage, "/api/control", bad, **headers)[0] == 400
+        with pytest.raises(ValueError):
+            client.control(parameters={"ParamAngleX": float("nan")})
+        model = pool.submit(client.model)
+        command = pool.submit(
+            client.control,
+            transform={"scale": 0.9, "flipX": True},
+            motion={"name": "wave", "loop": True},
+            expressions={"短发1": True},
+            parameters={"ParamAngleX": None},
+        )
+        messages = [json.loads(browser.recv(timeout=2)) for _ in range(2)]
+        by_op = {item["op"]: item for item in messages}
+        assert by_op["control"]["input"]["expressions"] == {"短发1": True}
+        assert by_op["control"]["input"]["parameters"] == {"ParamAngleX": None}
+        result = {"parameters": {"data": "x" * 24000}}
+        browser.send(json.dumps({"rpc": by_op["control"]["rpc"], "result": {"ok": True}}))
+        browser.send(json.dumps({"rpc": by_op["model"]["rpc"], "result": result}))
+        assert model.result(2) == result
+        assert command.result(2) is None
+        bad_command = pool.submit(client.control, parts={"missing": 1})
+        browser.send(json.dumps({"rpc": json.loads(browser.recv(timeout=2))["rpc"], "error": "无此部件"}))
+        with pytest.raises(YumiError, match="无此部件"):
+            bad_command.result(2)
+        snapshot = pool.submit(client.state)
+        assert json.loads(browser.recv(timeout=2))["op"] == "state"
+        browser.close()
+        with pytest.raises(YumiError, match="409"):
+            snapshot.result(2)
 
 
 def test_commands_and_complete_files(stage, monkeypatch):

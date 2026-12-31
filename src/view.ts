@@ -1,5 +1,5 @@
 import {
-  AudioLines, Cable, CircleHelp, Ear, Maximize, Mic, Minus, Minimize, MonitorSpeaker,
+  AudioLines, Boxes, Braces, Cable, CircleHelp, Copy, Ear, Maximize, Mic, Minus, Minimize, MonitorSpeaker,
   Palette, Pause, Play, Plus, RotateCcw, Scan, SlidersHorizontal, Smile, Square,
   Upload, Volume2, VolumeX, X, createElement, type IconNode,
 } from 'lucide'
@@ -11,7 +11,7 @@ export const button = (id: string) => el<HTMLButtonElement>(id)
 export const input = (id: string) => el<HTMLInputElement>(id)
 
 const icons = {
-  AudioLines, Cable, CircleHelp, Ear, Maximize, Mic, Minus, MonitorSpeaker,
+  AudioLines, Boxes, Braces, Cable, CircleHelp, Copy, Ear, Maximize, Mic, Minus, MonitorSpeaker,
   Palette, Play, Plus, RotateCcw, Scan, SlidersHorizontal, Smile, Square, Upload, Volume2, X,
 }
 document.querySelectorAll<HTMLElement>('[data-icon]').forEach(node => {
@@ -26,13 +26,17 @@ function iconButton(id: string, label: string, icon: IconNode) {
 }
 
 export function configureStage(stage: Awaited<ReturnType<typeof createStage>>) {
-  let percent = 100
+  function refreshZoom() {
+    const percent = Math.round(stage.controls.transform().scale * 100)
+    button('smaller').disabled = percent <= 10
+    button('bigger').disabled = percent >= 400
+    if (el('scale').textContent !== percent + '%') el('scale').textContent = percent + '%'
+  }
   function zoom(amount: number) {
-    percent = amount ? Math.max(40, Math.min(200, percent + amount)) : 100
+    const current = Math.round(stage.controls.transform().scale * 100)
+    const percent = amount ? Math.max(10, Math.min(400, current + amount)) : 100
     stage.setZoom(percent, !amount)
-    button('smaller').disabled = percent <= 40
-    button('bigger').disabled = percent >= 200
-    el('scale').textContent = percent + '%'
+    refreshZoom()
   }
   button('smaller').onclick = () => zoom(-10)
   button('bigger').onclick = () => zoom(10)
@@ -69,9 +73,10 @@ export function configureStage(stage: Awaited<ReturnType<typeof createStage>>) {
     iconButton('expand', full ? '退出全屏' : '全屏预览', full ? Minimize : Maximize)
     area.dispatchEvent(new PointerEvent('pointermove'))
   }
+  return refreshZoom
 }
 
-function rangeFill(control: HTMLInputElement) {
+export function rangeFill(control: HTMLInputElement) {
   const ratio = (control.valueAsNumber - Number(control.min)) / (Number(control.max) - Number(control.min))
   control.style.setProperty('--value', ratio * 100 + '%')
 }

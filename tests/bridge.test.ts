@@ -40,6 +40,42 @@ describe.each(['dev', 'preview'])('%s local bridge', (mode) => {
   })
   afterAll(async () => { await server?.close() })
 
+  it('correlates model replies, blocks untrusted requests and cancels outstanding reads', async () => {
+    expect((await fetch(origin + '/api/state', { headers: { Origin: 'https://example.org' } })).status).toBe(403)
+    expect((await fetch(origin + '/api/control')).status).toBe(405)
+    const receiver = new WebSocket(endpoint, { origin })
+    await once(receiver, 'open')
+    try {
+      const control = (body: string) => fetch(origin + '/api/control', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+      })
+      expect((await control('{}')).status).toBe(400)
+      expect((await control('{"transform":{"rotation":1e400}}')).status).toBe(400)
+      expect((await control('x'.repeat(32769))).status).toBe(413)
+      const queries = new Map<string, number>()
+      const received = new Promise<void>(resolve => {
+        receiver.on('message', raw => {
+          const { rpc, op } = JSON.parse(raw.toString())
+          queries.set(op, rpc)
+          if (queries.size === 2) resolve()
+        })
+      })
+      const model = fetch(origin + '/api/model')
+      const patch = control('{"parts":{"hat":1}}')
+      await received
+      receiver.send(JSON.stringify({ rpc: queries.get('control'), error: '模型不支持' }))
+      receiver.send(JSON.stringify({ rpc: queries.get('model'), result: { data: 'x'.repeat(24000) } }))
+      expect((await patch).status).toBe(400)
+      expect((await (await model).json()).data).toHaveLength(24000)
+      const read = fetch(origin + '/api/state')
+      await once(receiver, 'message')
+      receiver.close()
+      expect((await read).status).toBe(409)
+    } finally {
+      receiver.terminate()
+    }
+  })
+
   it('requires an enabled receiver and blocks foreign origins', async () => {
     expect((await post('{"volume":1}')).status).toBe(409)
     expect((await post('{"volume":1}', { Origin: 'https://example.org' })).status).toBe(403)

@@ -6,7 +6,21 @@
 | --- | --- | --- |
 | 听 | 麦克风、共享的标签页或系统声音、语音助手已有的输入音频 | 抬眼、侧头、点头、轻微前倾，保持闭嘴 |
 | 说 | TTS 文件、实时 PCM、手动导入的音频 | 播放声音，跟随音量张嘴、抬眉、带动头和身体 |
-| 静音 | 没有信号或低于门限 | 回到待机，保留眨眼、呼吸和模型物理效果 |
+| 静音 | 没有信号或低于门限 | 听完一句后短暂移开视线，再回到待机，保留眨眼、呼吸和模型物理效果 |
+
+## 先看一轮对话
+
+在舞台右侧的 **角色情绪** 旁点 **动作预览**。12 秒的静音演示只向动画传入两路模拟音量和情绪，不申请录音权限，也不会向 AI 转发数据。再次点击、切换表情、启动音源或收到 AI 指令都会结束预览。正常播完会恢复原先选中的情绪。
+
+这版参考了 Neuro-sama 公开动图中几个可见的动作细节。下面的时序和触发条件是为 Yumi 设计的，没有使用对方的模型、动作文件或内部控制代码。
+
+| 观察片段 | 画面细节 | Yumi 的处理 |
+| --- | --- | --- |
+| [倾听时点头](https://tenor.com/view/neuro-sama-ai-vtuber-understood-acceptable-gif-17820340147042689262) | 低头时眼睑跟着收窄，抬头时重新睁开 | 听到持续人声后先抬眼，再侧头、点头和前倾。突然接话时允许点头收完 |
+| [停顿与眨眼](https://tenor.com/view/neuro-sama-ai-vtuber-think-blink-gif-332048164178219998) | 目光会停住，再换方向 | 句尾短暂看向侧下方。开口时视线先回到观众，头部和肩膀依次跟上 |
+| [转头和表情变化](https://tenor.com/view/neuro-sama-ai-ai-vtuber-vtuber-anime-gif-17187356427997089875) | 转头、换表情和发梢摆动有时间差 | 音量突然上升时才强调重音，持续长音只触发一次。开心时短暂笑眯眼，惊讶时后仰，难过时垂眼 |
+
+小模型只需提供声音或音量。`emotion` 可以省略，连续发送同一情绪会维持表情。浏览器版和 Python 版共用 `src/yumi_voice_stage/poses.json`，其中 `hold` 是最短保持秒数，`lookX` 和 `lookY` 控制视线，`turn`、`pitch`、`tilt` 控制转头、俯仰和侧倾。新一轮对话可以随时打断姿势。
 
 ## 安装 Python 包
 
@@ -36,16 +50,16 @@ from yumi_voice_stage import MotionDriver, rms_db, smooth_level
 actor = MotionDriver()
 level = 0.0
 for samples in ([0.0, 0.0], [0.2, -0.2], [0.0, 0.0]):
-    level = smooth_level(level, rms_db(samples), elapsed_ms=20)
+    level = smooth_level(level, rms_db(samples), elapsed_ms=20, speech=True)
     params = actor.update(0.020, volume=level, emotion="happy", listen=0.3)
     print(params["ParamMouthOpenY"], params["ParamAngleY"])
 ```
 
-`rms_db` 接收归一化浮点样本。两路音频分别保留上一次的 `level`，平滑时间用毫秒。每个角色复用一个 `MotionDriver`，`update` 的第一项是本帧经过的秒数。只听时传 `volume=0`。返回值可在模型物理计算前写入渲染器。
+`rms_db` 接收归一化浮点样本。两路音频分别保留上一次的 `level`，平滑时间用毫秒。听到的声音使用默认包络，自己的语音用 `speech=True`，让口型在音节之间更快闭合。已算好音量时可以直接传给 `update`。每个角色复用一个 `MotionDriver`，`update` 的第一项是本帧经过的秒数。只听时传 `volume=0`。返回值可在模型物理计算前写入渲染器。
 
 ## 本机启动
 
-使用支持 WebGL 的浏览器和你有权使用的 Yumi 模型。请先阅读 [Live2D Cubism SDK for Web 的使用条款](https://www.live2d.com/zh-CHS/sdk/download/web/)。模型与 Cubism Core 不随包分发。将这六个文件放到同一个资源目录，保留下列相对路径。
+使用支持 WebGL 的浏览器和你有权使用的 Yumi 模型。请先阅读 [Live2D Cubism SDK for Web 的使用条款](https://www.live2d.com/zh-CHS/sdk/download/web/)。模型、预设、动作与 Cubism Core 不随包分发。将以下文件放到同一个资源目录，保留下列相对路径。
 
 ```text
 public/
@@ -55,6 +69,7 @@ public/
     ├── yumi.moc3
     ├── yumi.physics3.json
     ├── yumi.cdi3.json
+    ├── yumi.actions.json        # 本地生成，使用原生表情、造型和动作时需要
     └── yumi.8192/texture_00.png
 ```
 
@@ -66,9 +81,64 @@ yumi serve --assets ./public
 
 打开 [本机舞台](http://127.0.0.1:5173/)。服务仅监听本机。修改端口可在各子命令后加 `--port 4173`，或统一设置 `YUMI_PORT`。所有 `yumi` 命令也可用 `python -m yumi_voice_stage` 运行。
 
-**从原始资源准备目录**。在源码仓库执行过 `npm ci` 后，把 `yumi.rar` 或解压出的 `yumi/` 放在根目录，运行 `npm run prepare:assets`。脚本用 7-Zip 解压压缩包，只复制上述模型文件，将 8192 贴图缩至 4096，不修改原文件。如果本地没有 Core，脚本会从 Live2D 官方托管地址获取并校验文件。离线使用时可以预先放好 `public/live2dcubismcore.min.js`。
+**从原始资源准备目录**。在源码仓库执行过 `npm ci` 后，把 `yumi.rar` 或解压出的 `yumi/` 放在根目录，运行 `npm run prepare:assets`。脚本用 7-Zip 解压压缩包，将 8192 贴图缩至 4096，把原始 `*.exp3.json` 和 `*.motion3.json` 汇总到 `yumi.actions.json`，不修改原文件，也不复制 VTube Studio 私人配置。如果本地没有 Core，脚本会从 Live2D 官方托管地址获取并校验文件。离线使用时可以预先放好 `public/live2dcubismcore.min.js`。
 
 点 **试听示例** 即可用六秒合成测试音观察口型。把自己的语音文件拖进页面可以替换示例。再点 **麦克风** 或 **系统声音** 观察倾听动作。共享时需要勾选共享音频，可用的音源取决于浏览器与操作系统。使用耳机能减少 AI 自己的语音被麦克风拾取。
+
+## 模型控制 API
+
+打开舞台右上角的 **模型控制**，在造型、变换、参数和部件四页实时调整角色。参数和部件支持搜索中文名、分组和 ID。用 **已接管** 查看手动控制项，点单项旁边的回转箭头交还控制。**API 指令** 可以复制当前设置的 JSON，也能直接编辑试用。导出的整套设置包含 `reset: true`，只想改一项时发送对应字段即可。
+
+页面内可直接调用 `window.yumi.model()`、`window.yumi.state()` 和 `window.yumi.control({...})`。要从 Python 或其他本机程序访问，请先点 **AI 接入 → 开启 AI 接收**。默认基址是 `http://127.0.0.1:5173`。
+
+| HTTP | Python | 用途 |
+| --- | --- | --- |
+| `GET /api/model` | `model()` | 查询真实模型的参数、部件、预设、动作和变换范围 |
+| `GET /api/state` | `state()` | 读取最近一帧的实际参数、部件透明度、变换、表情、动作进度与接管目标 |
+| `POST /api/control` | `control(**fields)` | 以 JSON 一次修改多个字段，整条通过校验才生效 |
+
+```python
+from yumi_voice_stage import control, model, state
+
+print(model()["parameters"]["ParamAngleX"])  # 中文名、分组、min、max、default、source
+control(
+    transform={"x": 0.12, "y": 0.04, "scale": 0.9, "rotation": 8},
+    expressions={"短发1": True, "星星眼": True, "漂浮小狗": True},
+    motion="wave",
+    emotion="happy",
+    transitionMs=350,
+)
+print(state()["overrides"])
+```
+
+在其他时间可以单独控制左眼、固定头部角度或隐藏帽子。下面每行都是一条独立指令。
+
+```python
+control(parameters={"ParamEyeOpenL": 0, "ParamAngleX": 12}, parts={"hat": 0})
+control(parameters={"ParamEyeOpenL": None}, transitionMs=160)  # 只恢复自动眨眼
+control(motion={"name": "tear", "speed": 1.2, "loop": True})
+control(motion=None, expressions=None)  # 停止动作并卸下所有预设
+control(reset=True, transitionMs=300)  # 恢复全部模型控制，保留音源
+```
+
+### 字段和优先级
+
+| 字段 | 取值与行为 |
+| --- | --- |
+| `transform` | `x`、`y` 为相对默认位置的舞台宽高比例，范围 −1 到 1，向右、向下为正。缩放 `scale` 取 0.1 到 4，默认 1。顺时针旋转 `rotation` 取 −360 到 360 度，不透明度 `opacity` 取 0 到 1。布尔值 `flipX`、`flipY` 控制镜像 |
+| `expressions` | 以预设名为键，传布尔值或 0 到 1 的强度。短发 1 和短发 2 自动切换，星星眼、爱心眼和蚊香眼互斥。不同组可以叠加 |
+| `motion` | 动作名，或带 `name`、`loop` 和 `speed` 的对象。默认播放一次，速度 0.1 到 4 倍。新动作替换上一段，传 `null` 停止。Yumi 的 `wave` 挥手 4.5 秒，`tear` 流泪 5 秒 |
+| `parameters` | 以参数 ID 为键，取值见 `model()["parameters"]`。可接管头身、眼眉、嘴型、脸颊、衣服、头发、手指等。手动值一直生效，单个值传 `null` 交还该项 |
+| `parts` | 以部件 ID 为键，0 隐藏，1 显示，中间值半透明。部件仍受父级和当前造型影响，单项传 `null` 恢复 |
+| `transitionMs` | 变换数值、预设、参数和部件的平滑过渡时间，0 到 10000 毫秒，省略时立即设置。镜像是开关，原生动作按曲线播放 |
+| `intensity`、`emotion`、`listen`、`volume` | 自动动作幅度取 0 到 2，其他三个字段沿用 `/api/drive`。只有显式传音量才会接管对应音源 |
+| `reset` | `true` 先恢复默认变换、动作幅度、自然表情并释放模型接管，再应用同一条指令中的其他字段。也可只给某一组传 `null`，例如 `{"parts":null}` |
+
+可用项目取决于本地资源。这套 Yumi 提供 131 个参数、62 个部件、17 个预设和 2 段动作。未准备动作目录时仍可控制变换、原始参数和部件。用 `model()["expressions"]` 和 `model()["motions"]` 查看实际可用项。
+
+模型按原生动作、自动听说和眨眼、造型预设、手动参数的顺序叠加。手动接管 `ParamMouthOpenY` 会覆盖音量口型。物理输入在模拟前应用，物理输出在模拟后应用。接管状态持续到主动释放、重置或刷新页面，断开连接后也能在面板恢复。停止 AI 音频用 `/api/drive` 的 `{"stop":true}`，重置模型用 `/api/control` 的 `{"reset":true}`。
+
+控制请求的 `Content-Type` 为 `application/json`，最大 32 KiB。HTTP 200 表示舞台已接受请求，渲染值在后续帧更新。未知字段、冲突预设或越界值返回 400，未开启接收返回 409，舞台 3 秒内未响应返回 504。命令行支持 `yumi model`、`yumi state`、`yumi control '{"motion":"wave"}'`、`yumi control -`（读取标准输入）和 `yumi reset`。完整示例见 [examples/model_controls.py](examples/model_controls.py)。
 
 ## 接到语音助手
 
@@ -147,7 +217,7 @@ with audio_socket() as audio:
 
 两路分别计算 RMS 和 dBFS，使用独立的包络、共享的灵敏度设置。说话时张嘴太小可提高输入增益，环境噪声触发动作时可提高静音门限。平滑时间越长，声音消失后回落越慢。动作幅度调到 0 仍保留口型。播放器静音或调低音量不影响口型。
 
-Yumi 的默认 LipSync 组为空。这里直接写入 `ParamMouthOpenY`、`ParamJawOpen` 等参数，在模型物理计算前更新头身姿态。口型按音量开合，不区分具体音素。可在浏览器控制台用 `window.yumi.state()` 查看两路强度及实际模型参数。
+Yumi 的默认 LipSync 组为空。这里直接写入 `ParamMouthOpenY`、`ParamJawOpen` 等参数，在模型物理计算前更新头身姿态。口型按音量开合，不区分具体音素。动作驱动以 120 Hz 更新，浏览器按模型指定的 60 Hz 计算物理，在显示帧之间插值。可在浏览器控制台用 `window.yumi.state()` 查看两路强度、是否正在预览、视线、眼睑开度、头身角度和实际前倾值。
 
 ## 开发与打包
 

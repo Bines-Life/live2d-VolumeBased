@@ -10,10 +10,12 @@ from aiohttp import WSMsgType, web
 from .protocol import (
     AUDIO_LIMIT,
     COMMAND_LIMIT,
+    CONTROL_LIMIT,
     FILE_PREFIX,
     PCM_BACKLOG_LIMIT,
     PCM_FRAME_LIMIT,
     PCM_PREFIX,
+    REPLY_LIMIT,
     check_drive,
     resolve_port,
 )
@@ -57,6 +59,81 @@ async def _local_only(
 class _Bridge:
     def __init__(self) -> None:
         self.clients: dict[str, tuple[web.WebSocketResponse, asyncio.Transport]] = {}
+        self.sequence = 0
+        self.pending: dict[int, tuple[web.WebSocketResponse, asyncio.Future[web.Response]]] = {}
+
+    async def model_request(self, request: web.Request) -> web.Response:
+        """Query the enabled renderer so a model-specific patch can be validated atomically."""
+        op = request.match_info["op"]
+        method = "POST" if op == "control" else "GET"
+        if request.method != method:
+            return _error(405, "请使用 " + method)
+        receiver = self.clients.get("receiver")
+        if not receiver or receiver[0].closed:
+            return _error(409, "请先在页面开启 AI 接收")
+        self.sequence += 1
+        rpc = self.sequence
+        message: dict[str, object] = {"rpc": rpc, "op": op}
+        if op == "control":
+            if request.content_type.lower() != "application/json":
+                return _error(415, "请发送 JSON 指令")
+            if (request.content_length or 0) > CONTROL_LIMIT:
+                return _error(413, "请求过大")
+            body = bytearray()
+            async for chunk in request.content.iter_chunked(CONTROL_LIMIT):
+                if len(body) + len(chunk) > CONTROL_LIMIT:
+                    return _error(413, "请求过大")
+                body.extend(chunk)
+            try:
+                patch = json.loads(body.decode("utf-8"))
+                if not isinstance(patch, dict) or not patch:
+                    return _error(400, "请发送非空控制对象")
+                message["input"] = patch
+            except (ValueError, RecursionError):
+                return _error(400, "无效的 JSON 指令")
+        socket, transport = receiver
+        if self.clients.get("receiver") is not receiver or socket.closed:
+            return _error(409, "接收端已断开")
+        if len(self.pending) >= 32 or transport.get_write_buffer_size() > AUDIO_LIMIT:
+            return _error(429, "接收端繁忙")
+        reply: asyncio.Future[web.Response] = asyncio.get_running_loop().create_future()
+        self.pending[rpc] = (socket, reply)
+        try:
+            async with asyncio.timeout(3):
+                await socket.send_str(json.dumps(message, allow_nan=False))
+                return await reply
+        except (ValueError, RecursionError):
+            return _error(400, "无效的 JSON 指令")
+        except TimeoutError:
+            return _error(504, "舞台响应超时")
+        except ConnectionError:
+            return _error(409, "接收端已断开")
+        finally:
+            self.pending.pop(rpc, None)
+
+    def _receive_reply(self, socket: web.WebSocketResponse, text: str) -> bool:
+        try:
+            message = json.loads(text)
+        except (ValueError, RecursionError):
+            return False
+        if not isinstance(message, dict) or type(message.get("rpc")) is not int:
+            return False
+        pending = self.pending.get(message["rpc"])
+        if not pending or pending[0] is not socket or pending[1].done():
+            return True  # Late reply after a timeout or disconnect.
+        if isinstance(message.get("error"), str):
+            response = _error(400, message["error"])
+        elif isinstance(message.get("result"), dict):
+            response = web.json_response(message["result"], headers={"Cache-Control": "no-store"})
+        else:
+            return False
+        pending[1].set_result(response)
+        return True
+
+    def _cancel_pending(self, socket: web.WebSocketResponse) -> None:
+        for receiver, future in self.pending.values():
+            if receiver is socket and not future.done():
+                future.set_result(_error(409, "接收端已断开"))
 
     async def deliver(self, request: web.Request) -> web.Response:
         if request.method != "POST":
@@ -107,7 +184,8 @@ class _Bridge:
         role = request.match_info["role"]
         target = "receiver" if role == "audio" else "audio"
         # aiohttp uses an exclusive upper bound for uncompressed messages.
-        socket = web.WebSocketResponse(max_msg_size=PCM_FRAME_LIMIT + 1, compress=False)
+        limit = REPLY_LIMIT if role == "receiver" else PCM_FRAME_LIMIT
+        socket = web.WebSocketResponse(max_msg_size=limit + 1, compress=False)
         transport = request.transport
         assert transport is not None
         await socket.prepare(request)
@@ -116,11 +194,21 @@ class _Bridge:
         self.clients[role] = client
         try:
             if old:
+                self._cancel_pending(old[0])
                 await old[0].close()
             async for message in socket:
                 if self.clients.get(role) is not client or message.type == WSMsgType.ERROR:
                     break
                 frame = message.data
+                if (
+                    message.type == WSMsgType.TEXT
+                    and role == "receiver"
+                    and self._receive_reply(socket, frame)
+                ):
+                    continue
+                if message.type == WSMsgType.BINARY and len(frame) > PCM_FRAME_LIMIT:
+                    await socket.close(code=1009, message="音频帧过大".encode())
+                    break
                 if (
                     message.type != WSMsgType.BINARY
                     or not 2 <= len(frame) <= PCM_FRAME_LIMIT
@@ -146,6 +234,7 @@ class _Bridge:
                         await socket.close(code=1008, message="接收端已断开".encode())
                         break
         finally:
+            self._cancel_pending(socket)
             if self.clients.get(role) is client:
                 del self.clients[role]
         return socket
@@ -175,6 +264,7 @@ def create_app(assets: Path, *, web_dir: Path | None = None) -> web.Application:
     app = web.Application(middlewares=[_local_only])
     bridge = _Bridge()
     app.router.add_route("*", "/api/{channel:drive|listen|speak}", bridge.deliver)
+    app.router.add_route("*", "/api/{op:control|model|state}", bridge.model_request)
     app.router.add_get("/api/{role:receiver|audio}", bridge.connect)
     app.on_shutdown.append(bridge.shutdown)
 
@@ -187,6 +277,9 @@ def create_app(assets: Path, *, web_dir: Path | None = None) -> web.Application:
     for name in _MODEL_FILES:
         path = "models/yumi/" + name
         app.router.add_get("/" + path, _file(assets / path))
+    actions = "models/yumi/yumi.actions.json"
+    if (assets / actions).is_file():
+        app.router.add_get("/" + actions, _file(assets / actions))
     return app
 
 

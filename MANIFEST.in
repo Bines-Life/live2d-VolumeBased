@@ -1,1 +1,2 @@
 include examples/yumi.py
+include examples/model_controls.py

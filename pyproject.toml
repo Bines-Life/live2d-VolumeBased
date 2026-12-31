@@ -32,7 +32,7 @@ namespaces = false
 
 [tool.setuptools.package-data]
 yumi_voice_stage = [
-  "py.typed", "web/index.html", "web/yumi.svg", "web/faces.svg", "web/pcm-processor.js",
+  "py.typed", "poses.json", "web/index.html", "web/yumi.svg", "web/faces.svg", "web/pcm-processor.js",
   "web/assets/*.css", "web/assets/*.js", "web/assets/*.woff2", "web/*.txt",
 ]
 

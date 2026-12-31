@@ -2,7 +2,9 @@ import './style.css'
 import { demoSamples } from './audio'
 import { connectBridge, type AudioMessage, type BridgeConnection, type BridgeState, type DriveCommand } from './bridge'
 import { Channel } from './channel'
+import { inspector } from './inspector'
 import type { Emotion } from './motion'
+import { conversationPreview } from './preview'
 import { button, configureStage, el, input, playerView, slider, updateMeter } from './view'
 import type { createStage } from './stage'
 
@@ -10,6 +12,8 @@ const listen = new Channel('listen')
 const speak = new Channel('speak')
 const player = playerView(demoSamples(8000))
 let stage: Awaited<ReturnType<typeof createStage>> | undefined
+let refreshZoom: ReturnType<typeof configureStage> | undefined
+let refreshInspector: ReturnType<typeof inspector> | undefined
 let emotion: Emotion = 'neutral'
 let intensity = 1
 let fileName = ''
@@ -24,17 +28,26 @@ function notify(error: unknown) {
 listen.audio.onError = speak.audio.onError = notify
 
 const emotions = document.querySelectorAll<HTMLButtonElement>('[data-emotion]')
+const preview = button('preview')
+const endPreview = button('endPreview')
+let previewStart: number | undefined
+preview.onclick = () => {
+  previewStart = previewStart === undefined ? performance.now() : undefined
+  if (previewStart !== undefined) el('stage').scrollIntoView({ block: 'nearest' })
+}
+endPreview.onclick = () => { previewStart = undefined }
 function setEmotion(value: Emotion) {
+  previewStart = undefined
   emotion = value
-  emotions.forEach(item => item.setAttribute('aria-pressed', String(item.dataset.emotion === emotion)))
 }
 emotions.forEach(item => { item.onclick = () => setEmotion(item.dataset.emotion as Emotion) })
 
+const setIntensity = slider('intensity', v => { intensity = v / 100 }, '%')
 const settings = [
   slider('gain', v => { listen.audio.gain = speak.audio.gain = v }, ' dB'),
   slider('threshold', v => { listen.audio.threshold = speak.audio.threshold = v }, ' dBFS'),
   slider('smoothing', v => { listen.audio.smoothing = speak.audio.smoothing = v }, ' ms'),
-  slider('intensity', v => { intensity = v / 100 }, '%'),
+  setIntensity,
 ]
 button('reset').onclick = () => settings.forEach(reset => reset())
 const setVolume = slider('volume', value => { speak.audio.volume = value / 100 })
@@ -88,6 +101,7 @@ window.onkeydown = event => {
 }
 
 function receive(message: DriveCommand | AudioMessage) {
+  previewStart = undefined
   if ('channel' in message) {
     if (message.channel === 'pcm') {
       speak.select(true).pushPcm(message.pcm)
@@ -143,7 +157,13 @@ button('connect').onclick = () => {
   }
   void speak.audio.unlock().catch(notify)
   void listen.audio.unlock().catch(notify)
-  connection = connectBridge(receive, connectionState)
+  connection = connectBridge(receive, connectionState, (op, input) => {
+    if (!stage) throw new Error('模型尚未就绪')
+    if (op === 'model') return stage.controls.model
+    if (op === 'state') return stageState()
+    if (op === 'control') return control(input)
+    throw new Error('未知请求')
+  })
 }
 forward.onchange = async () => {
   try {
@@ -157,30 +177,72 @@ forward.onchange = async () => {
 
 let lastFrame = performance.now()
 let lastUi = 0
-const state = { listen: 0, speak: 0 }
+const state = { listen: 0, speak: 0, emotion: 'neutral' as Emotion, preview: false }
+function control(patch: unknown) {
+  if (!stage?.ready) throw new Error('模型尚未就绪')
+  const command = stage.controls.apply(patch)
+  previewStart = undefined
+  if (command.reset) {
+    setEmotion('neutral')
+    setIntensity('100')
+  }
+  if (command.intensity !== undefined) {
+    setIntensity(String(command.intensity * 100))
+    intensity = command.intensity
+  }
+  if (command.emotion) setEmotion(command.emotion)
+  if (command.listen !== undefined) listen.drive(command.listen)
+  if (command.volume !== undefined) speak.drive(command.volume)
+  return { ok: true }
+}
+function stageState() {
+  return { ...state, intensity, ready: !!stage?.ready, ...stage?.pose, ...stage?.state() }
+}
 Object.assign(window, {
-  yumi: { state: () => ({ ...state, emotion, ready: !!stage, ...stage?.pose }) },
+  yumi: { state: stageState, model: () => structuredClone(stage?.controls.model), control },
 })
 function render(now: number) {
   const incoming = listen.sample()
   const outgoing = speak.sample()
-  state.listen = incoming.level
-  state.speak = outgoing.level
-  stage?.draw(Math.min(100, Math.max(1, now - lastFrame)), state.listen, state.speak, emotion, intensity)
+  // Keep preview levels out of the real channels, including the PCM input sink.
+  const busy = incoming.direct || outgoing.direct || incoming.status === 'playing' ||
+    outgoing.status === 'playing' || incoming.status === 'loading' || outgoing.status === 'loading'
+  const cue = previewStart === undefined || busy ? undefined : conversationPreview((now - previewStart) / 1000)
+  if (!cue) previewStart = undefined
+  state.preview = !!cue
+  state.listen = cue?.listen ?? incoming.level
+  state.speak = cue?.speak ?? outgoing.level
+  const current = cue?.emotion ?? emotion
+  if (state.emotion !== current) {
+    state.emotion = current
+    emotions.forEach(item => item.setAttribute('aria-pressed', String(item.dataset.emotion === current)))
+  }
+  stage?.draw(Math.min(100, Math.max(1, now - lastFrame)), state.listen, state.speak, current, intensity)
   lastFrame = now
   if (now - lastUi > 40) {
     lastUi = now
+    refreshZoom?.()
+    refreshInspector?.()
+    preview.disabled = !stage?.ready || busy
+    if (stage) {
+      el('loading').hidden = stage.ready
+      button('modelToggle').disabled = !stage.ready
+      el('modelPanel').inert = !stage.ready
+    }
+    preview.title = busy ? '请先暂停播放或停止输入' : cue ? '停止预览' : '静音演示一轮对话'
+    preview.setAttribute('aria-pressed', String(state.preview))
+    endPreview.hidden = !cue
     forward.checked = listen.audio.inputSinkEnabled
     const live = incoming.kind === 'mic' || incoming.kind === 'share'
     const hearing = incoming.status === 'playing' || incoming.direct
     const talking = outgoing.status === 'playing' || outgoing.direct
     const label = talking ? (hearing ? '边听边说' : '说话中') : hearing ? '倾听中' : '待机中'
-    const status = forward.checked && live && hearing ? label + ' · 转发中' : label
+    const status = cue ? '预览 · ' + cue.label : forward.checked && live && hearing ? label + ' · 转发中' : label
     if (el('status').textContent !== status) el('status').textContent = status
     for (const name of ['mic', 'share']) button(name).setAttribute('aria-pressed', String(incoming.kind === name))
     button('inputStop').disabled = !hearing && incoming.status !== 'loading'
-    updateMeter('meter', 'decibels', incoming)
-    updateMeter('outputMeter', 'outputDb', outgoing)
+    updateMeter('meter', 'decibels', cue ? { ...incoming, direct: true, level: cue.listen } : incoming)
+    updateMeter('outputMeter', 'outputDb', cue ? { ...outgoing, direct: true, level: cue.speak } : outgoing)
     let track = '示例音频'
     if (outgoing.direct) track = 'AI 音量指令'
     if (outgoing.kind === 'pcm' && talking) track = 'AI 流式语音'
@@ -195,9 +257,13 @@ requestAnimationFrame(render)
 async function load() {
   try {
     const { createStage } = await import('./stage')
-    stage = await createStage(el<HTMLCanvasElement>('avatar'))
-    configureStage(stage)
-    el('loading').hidden = true
+    const canvas = el<HTMLCanvasElement>('avatar')
+    canvas.addEventListener('webglcontextlost', () => {
+      el('loading').textContent = '正在恢复 WebGL 画面，若长时间未恢复请刷新页面'
+    })
+    stage = await createStage(canvas)
+    refreshZoom = configureStage(stage)
+    refreshInspector = inspector(stage, control, () => ({ emotion, intensity }))
   } catch (error) {
     console.error(error)
     el('loading').textContent = 'Yumi 加载失败，请检查 WebGL 和模型资源后刷新。'

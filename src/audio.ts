@@ -362,7 +362,7 @@ export class AudioEngine {
       this.analyser.getFloatTimeDomainData(this.samples)
       db = rmsDb(this.samples)
     }
-    this.level = smoothLevel(this.level, db, now - this.lastSample, this)
+    this.level = smoothLevel(this.level, db, now - this.lastSample, this, this.mode === 'speak')
     this.lastSample = now
     return {
       level: this.level, db, kind: this.kind, status: this.status,

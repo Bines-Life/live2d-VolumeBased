@@ -1,12 +1,14 @@
 """Wire format shared by the Python client and the local stage."""
 
 import os
-from typing import Literal, TypedDict, get_args
+from typing import Literal, NotRequired, TypedDict, get_args
 
 Emotion = Literal["neutral", "happy", "sad", "surprised"]
 EMOTIONS = get_args(Emotion)
 AUDIO_LIMIT = 16 * 1024 * 1024
 COMMAND_LIMIT = 1024
+CONTROL_LIMIT = 32 * 1024
+REPLY_LIMIT = 128 * 1024
 FILE_PREFIX = {"speak": b"\x00", "listen": b"\x01"}
 PCM_PREFIX = b"\x02"
 PCM_RATE = 16_000
@@ -19,6 +21,36 @@ class DriveCommand(TypedDict, total=False):
     listen: float
     emotion: Emotion
     stop: Literal[True]
+
+
+class Transform(TypedDict, total=False):
+    x: float
+    y: float
+    rotation: float
+    scale: float
+    opacity: float
+    flipX: bool
+    flipY: bool
+
+
+class Motion(TypedDict):
+    name: str
+    loop: NotRequired[bool]
+    speed: NotRequired[float]
+
+
+class ControlCommand(TypedDict, total=False):
+    transform: Transform | None
+    expressions: dict[str, float | bool | None] | None
+    parameters: dict[str, float | None] | None
+    parts: dict[str, float | None] | None
+    motion: str | Motion | None
+    transitionMs: float
+    reset: Literal[True]
+    emotion: Emotion
+    intensity: float
+    listen: float
+    volume: float
 
 
 def check_drive(fields: object) -> None:
